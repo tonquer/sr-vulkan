@@ -75,14 +75,23 @@ RealESRGAN::~RealESRGAN()
         delete realesrgan_postproc_tta;
     }
 
-    bicubic_2x->destroy_pipeline(net.opt);
-    delete bicubic_2x;
+    if (bicubic_2x)
+    {
+        bicubic_2x->destroy_pipeline(net.opt);
+        delete bicubic_2x;
+    }
 
-    bicubic_3x->destroy_pipeline(net.opt);
-    delete bicubic_3x;
+    if (bicubic_3x)
+    {
+        bicubic_3x->destroy_pipeline(net.opt);
+        delete bicubic_3x;
+    }
 
-    bicubic_4x->destroy_pipeline(net.opt);
-    delete bicubic_4x;
+    if (bicubic_4x)
+    {
+        bicubic_4x->destroy_pipeline(net.opt);
+        delete bicubic_4x;
+    }
 }
 
 #if _WIN32
@@ -97,27 +106,48 @@ int RealESRGAN::load(const std::string& parampath, const std::string& modelpath)
         if (!fp)
         {
             fwprintf(stderr, L"_wfopen %ls failed\n", parampath.c_str());
+            return -1;
         }
 
-        net.load_param(fp);
-
+        int ret = net.load_param(fp);
         fclose(fp);
+        if (ret != 0)
+        {
+            return ret;
+        }
     }
     {
         FILE* fp = _wfopen(modelpath.c_str(), L"rb");
         if (!fp)
         {
             fwprintf(stderr, L"_wfopen %ls failed\n", modelpath.c_str());
+            return -1;
         }
 
-        net.load_model(fp);
-
+        int ret = net.load_model(fp);
         fclose(fp);
+        if (ret != 0)
+        {
+            return ret;
+        }
     }
 #else
-    net.load_param(parampath.c_str());
-    net.load_model(modelpath.c_str());
+    int ret = net.load_param(parampath.c_str());
+    if (ret != 0)
+    {
+        return ret;
+    }
+    ret = net.load_model(modelpath.c_str());
+    if (ret != 0)
+    {
+        return ret;
+    }
 #endif
+
+    if (net.input_indexes().empty() || net.output_indexes().empty())
+    {
+        return -1;
+    }
 
     // initialize preprocess and postprocess pipeline
     {
@@ -367,9 +397,9 @@ int RealESRGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tiles
                     ex.set_workspace_vkallocator(blob_vkallocator);
                     ex.set_staging_vkallocator(staging_vkallocator);
 
-                    ex.input("data", in_tile_gpu[ti]);
+                    ex.input(net.input_indexes()[0], in_tile_gpu[ti]);
 
-                    ex.extract("output", out_tile_gpu[ti], cmd);
+                    ex.extract(net.output_indexes()[0], out_tile_gpu[ti], cmd);
 
                     {
                         cmd.submit_and_wait();
@@ -491,9 +521,9 @@ int RealESRGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tiles
                     ex.set_workspace_vkallocator(blob_vkallocator);
                     ex.set_staging_vkallocator(staging_vkallocator);
 
-                    ex.input("data", in_tile_gpu);
+                    ex.input(net.input_indexes()[0], in_tile_gpu);
 
-                    ex.extract("output", out_tile_gpu, cmd);
+                    ex.extract(net.output_indexes()[0], out_tile_gpu, cmd);
                 }
 
                 ncnn::VkMat out_alpha_tile_gpu;

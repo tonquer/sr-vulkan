@@ -55,6 +55,11 @@ public:
 
     int callBack = 0;
     int modelIndex = 0;
+    int inWidth = 0;
+    int inHeight = 0;
+    int outWidth = 0;
+    int outHeight = 0;
+    bool isAnimated = false;
     unsigned long toW = 0;
     unsigned long toH = 0;
     float scale = 2;
@@ -257,8 +262,30 @@ public:
     }
 };
 
+struct SrTaskResult
+{
+    void* out = NULL;
+    unsigned long outSize = 0;
+    std::string format;
+    std::string inFormat;
+    int inWidth = 0;
+    int inHeight = 0;
+    int outWidth = 0;
+    int outHeight = 0;
+    int modelIndex = 0;
+    bool isAnimated = false;
+    int callBack = 0;
+    double tick = 0;
+    double decodeTick = 0;
+    double procTick = 0;
+    double encodeTick = 0;
+    std::string err;
+    bool isSuc = false;
+};
+
 int sr_addData(const unsigned char* data, unsigned int size, int callBack, int modelIndex, const char* format, unsigned long toW, unsigned long toH, float scale, int);
 int sr_getData(void*& out, unsigned long& outSize, double& tick, int& callBack, char *, unsigned int timeout);
+int sr_getData2(SrTaskResult& result, unsigned int timeout = 10);
 int sr_convert(const unsigned char*, unsigned int, const char*, unsigned long, unsigned long, void*&, unsigned long&);
 int sr_init();
 int sr_set_thread_num(int decodeThreadNum, int procThreadNum, int encodeThreadNum);
@@ -279,6 +306,8 @@ int sr_remove(std::set<int>&);
 void sr_set_error(const char* err);
 std::string sr_get_error();
 void signal_handler(int signum);
+int sr_register_model(const char* modelName, const char* modelDir, int scale, int prepadding = 10);
+std::string sr_get_model_name(int initModel);
 int sr_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel);
 
 static std::mutex g_mutex;

@@ -166,16 +166,32 @@ sr_py_get_model_name(PyObject* self, PyObject* args)
     int modelIndex = 0;
     if (!PyArg_ParseTuple(args, "i", &modelIndex))
         Py_RETURN_NONE;
-    modelIndex = modelIndex / 2;
-    int len = sizeof(AllModel) / sizeof(AllModel[0]);
-    char errMsg[512];
-    if (modelIndex < 0 || modelIndex >= len) {
-        sprintf(errMsg, "[SR_VULKAN] index error, index:%d, max_index:%d", modelIndex, len);
+    std::string name = sr_get_model_name(modelIndex);
+    if (name.empty()) {
+        char errMsg[512];
+        sprintf(errMsg, "[SR_VULKAN] index error, index:%d", modelIndex);
         sr_set_error(errMsg);
         Py_RETURN_NONE;
     }
-    std::string name = AllModel[modelIndex];
     return PyUnicode_FromString(name.c_str());
+}
+
+static PyObject*
+sr_py_register_model(PyObject* self, PyObject* args, PyObject* kwargs)
+{
+    const char* modelName = NULL;
+    const char* modelDir = NULL;
+    int scale = 4;
+    int prepadding = 10;
+    char* kwarg_names[] = { (char*)"modelName", (char*)"modelDir", (char*)"scale", (char*)"prepadding", NULL };
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "ssi|i", kwarg_names, &modelName, &modelDir, &scale, &prepadding))
+    {
+        PyErr_Clear();
+        sr_set_error("invalid params");
+        return PyLong_FromLong(-1);
+    }
+    int modelIndex = sr_register_model(modelName, modelDir, scale, prepadding);
+    return PyLong_FromLong(modelIndex);
 }
 
 static PyObject*
@@ -489,6 +505,51 @@ sr_py_load(PyObject* self, PyObject* args, PyObject* kwargs)
     PyObject* data = Py_BuildValue("y#sid", (char*)out, (Py_ssize_t)outSize, format, callBack, tick);
     if (out) free(out);
     return data;
+}
+
+static PyObject*
+sr_py_load2(PyObject* self, PyObject* args, PyObject* kwargs)
+{
+    if (!IsInitSet)
+    {
+        sr_set_error("sr_vulkan not init");
+        Py_RETURN_NONE;
+    }
+    int block = 0;
+    char* kwarg_names[] = { (char*)"block", NULL };
+    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "|i", kwarg_names, &block))
+        Py_RETURN_NONE;
+
+    SrTaskResult result;
+    PyThreadState* save;
+    save = PyEval_SaveThread();
+    int sts = sr_getData2(result, block);
+    PyEval_RestoreThread(save);
+    if (sts <= 0)
+    {
+        Py_RETURN_NONE;
+    }
+
+    PyObject* dict = Py_BuildValue(
+        "{s:y#,s:s,s:s,s:i,s:i,s:i,s:i,s:i,s:O,s:i,s:d,s:d,s:d,s:d,s:s}",
+        "data", (char*)result.out, (Py_ssize_t)result.outSize,
+        "format", result.format.c_str(),
+        "inFormat", result.inFormat.c_str(),
+        "inWidth", result.inWidth,
+        "inHeight", result.inHeight,
+        "outWidth", result.outWidth,
+        "outHeight", result.outHeight,
+        "modelIndex", result.modelIndex,
+        "isAnimated", result.isAnimated ? Py_True : Py_False,
+        "backId", result.callBack,
+        "tick", result.tick,
+        "decodeTick", result.decodeTick,
+        "procTick", result.procTick,
+        "encodeTick", result.encodeTick,
+        "error", result.err.c_str()
+    );
+    if (result.out) free(result.out);
+    return dict;
 }
 
 static PyObject*

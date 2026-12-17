@@ -14,3 +14,9 @@ sr_vulkan.egg-info/
 hs_err_pid25084.log
 build_win2/
 models/
+*.pyc
+.codegraph/
+codegraph.json
+AGENTS.md
+PROJECT_DOCS.md
+todo.md

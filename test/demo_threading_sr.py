@@ -1,99 +1,114 @@
-""" 异步超分
-"""
+"""多线程异步批量超分示例（演示并发提交与后台线程接收 load2 结果）。"""
+
+from pathlib import Path
 import queue
 import threading
 import time
-import os
-file_path = os.path.abspath(__file__)
-
 from sr_vulkan import sr_vulkan as sr
 
-task_filename_dict = {}
+SCRIPT_DIR = Path(__file__).resolve().parent
+INPUT_IMAGE = SCRIPT_DIR / "0.jpg"
+OUTPUT_DIR = SCRIPT_DIR / "sr-tmp"
+LOCAL_MODELS_DIR = SCRIPT_DIR.parent / "models"
 
-def receive_images(tasks, main_tasks, errors):
-    """每个成功提交的任务读取一个结果，backId 用于关联输出文件。"""
-    global task_filename_dict
+
+def receive_images(tasks, done_queue, task_names, output_dir, errors):
+    """每收到一个任务信号就从 sr_vulkan 取出一条完成结果。"""
     try:
         while tasks.get() is not None:
-            info = sr.load(0)
-            if info is None:
+            res = sr.load2(0)
+            if res is None:
                 break
-            new_data, image_format, back_id, tick = info
-            if not new_data:
-                print(f'超分输出为空：backId:{back_id}, {sr.getLastError()}')
-                main_tasks.put(back_id)
+            back_id = res["backId"]
+            if not res["data"]:
+                print(f"超分失败：backId={back_id}, error={res['error']}", flush=True)
+                done_queue.put(back_id)
                 continue
-            name = task_filename_dict.get(back_id)
-            path = "sr-tmp"
-            filename = path + f'/{name}.{image_format}'
-            if not os.path.isdir(path):
-                os.mkdir(path)
-            f = open(filename, "wb+")
-            f.write(new_data)
-            f.close()
-            main_tasks.put(back_id)
-            print('已保存：{}，耗时：{}'.format(filename, tick), flush=True)
+
+            name = task_names.get(back_id, f"task_{back_id}")
+            out_path = output_dir / f"{name}.{res['format']}"
+            out_path.write_bytes(res["data"])
+            done_queue.put(back_id)
+            print(
+                f"已保存：{out_path} | "
+                f"{res['inFormat']} {res['inWidth']}x{res['inHeight']} -> "
+                f"{res['format']} {res['outWidth']}x{res['outHeight']} | "
+                f"耗时：{res['tick']:.3f}s "
+                f"(decode={res['decodeTick']:.3f}s, proc={res['procTick']:.3f}s, encode={res['encodeTick']:.3f}s)",
+                flush=True,
+            )
     except Exception as error:
         errors.append(error)
 
 
 def main():
     tasks = queue.Queue()
-    main_tasks = queue.Queue()
+    done_queue = queue.Queue()
+    task_names = {}
     errors = []
-    f = open(os.path.join(os.path.dirname(file_path), "0.jpg"), "rb")
-    data = f.read()
-    f.close()
+    receivers = []
+    pending_count = 0
+
+    data = INPUT_IMAGE.read_bytes()
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
     try:
         status = sr.init()
         gpu_infos = sr.getGpuInfo()
+        if LOCAL_MODELS_DIR.is_dir():
+            sr.setModelPath(str(LOCAL_MODELS_DIR))
+
         sr.setThreadNum(2, 2, 2)
         sr.setAutoTransform(True)
         # sr.setDebug(True)
 
-        use_cpu = status < 0 or not gpu_infos or (len(gpu_infos) == 1 and 'LLVM' in gpu_infos[0])
+        use_cpu = status < 0 or not gpu_infos or (len(gpu_infos) == 1 and "LLVM" in gpu_infos[0])
         status = sr.initSet(-1, sr.getCpuCoreNum()) if use_cpu else sr.initSet(0)
         if status != 0:
-            raise RuntimeError('初始化失败：' + sr.getLastError())
-        print('设备：{}，GPU列表：{}'.format('CPU' if use_cpu else 'GPU 0', gpu_infos), flush=True)
-        receiverList = []
-        threadNum = 2
-        for i in range(threadNum):
-            receiver = threading.Thread(target=receive_images,
-                                        args=(tasks, main_tasks, errors),
-                                        name=f'sr-result-loader{i}')
-            receiver.start()
-            receiverList.append(receiver)
+            raise RuntimeError(f"初始化失败({status})：{sr.getLastError()}")
+        print(f"设备：{'CPU' if use_cpu else 'GPU 0'}，GPU列表：{gpu_infos}", flush=True)
 
-        processNum = 0
-        for back_id, v  in enumerate([
+        thread_num = 2
+        for i in range(thread_num):
+            receiver = threading.Thread(
+                target=receive_images,
+                args=(tasks, done_queue, task_names, OUTPUT_DIR, errors),
+                name=f"sr-result-loader-{i}",
+            )
+            receiver.start()
+            receivers.append(receiver)
+
+        jobs = [
             ("MODEL_WAIFU2X_CUNET_UP2X_DENOISE3X", ""),
             ("MODEL_WAIFU2X_ANIME_UP2X_DENOISE3X", "webp"),
             ("MODEL_REALCUGAN_PRO_UP2X_DENOISE3X", "jxl"),
-            ], 1):
-            modelName = v[0]
-            model = getattr(sr, modelName)
-            fmt = v[1]
-            task_filename_dict[back_id] = f"tmp_{modelName}_{back_id}"
-            taskId = sr.add(data, model, back_id, scale=2, format=fmt)
-            if taskId <= 0:
-                raise RuntimeError('提交任务{}失败：{}'.format(back_id, sr.getLastError()))
+        ]
+        for back_id, (model_name, fmt) in enumerate(jobs, 1):
+            model_index = getattr(sr, model_name)
+            task_names[back_id] = f"tmp_{model_name}_{back_id}"
+            task_id = sr.add(data, model_index, back_id, scale=2.0, format=fmt)
+            if task_id <= 0:
+                raise RuntimeError(f"提交任务 {back_id} 失败：{sr.getLastError()}")
             tasks.put(back_id)
-            processNum += 1
-            print('已提交：taskId={}，backId={}'.format(taskId, back_id), flush=True)
-
-        for i in range(threadNum):
-            tasks.put(None)
-            
+            pending_count += 1
+            print(f"已提交：taskId={task_id}，backId={back_id}，model={model_name}", flush=True)
     finally:
-        while processNum > 0:
-            back_id = main_tasks.get()
-            processNum -= 1
+        while pending_count > 0:
+            done_queue.get()
+            pending_count -= 1
+
+        for _ in receivers:
+            tasks.put(None)
 
         sr.stop()
-        # 与 test.py 一致：stop 是异步关闭，留出退出宽限时间。
-        time.sleep(5)
+        for receiver in receivers:
+            receiver.join(timeout=5)
+        if errors:
+            for err in errors:
+                print(f"接收线程异常：{err}", flush=True)
+        # stop() 为异步关闭，留出退出宽限时间
+        time.sleep(1)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

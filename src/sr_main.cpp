@@ -22,6 +22,30 @@ struct SharedModelEntry
 static std::map<int, SharedModelEntry> SharedModels;
 static std::list<int> SharedModelsLru;
 
+struct CustomModelInfo
+{
+    std::string modelName;
+    std::string modelDir;
+    int scale = 4;
+    int prepadding = 10;
+};
+static std::map<int, CustomModelInfo> CustomModels;
+static int NextCustomModelKey = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0]));
+
+#if _WIN32
+static std::wstring utf8_to_wstring(const std::string& str)
+{
+    if (str.empty())
+        return std::wstring();
+    int len = MultiByteToWideChar(CP_UTF8, 0, str.c_str(), (int)str.size(), NULL, 0);
+    if (len <= 0)
+        return std::wstring(str.begin(), str.end());
+    std::wstring wstr(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, str.c_str(), (int)str.size(), &wstr[0], len);
+    return wstr;
+}
+#endif
+
 static void evict_shared_models_for_insert()
 {
     while (SharedModels.size() >= MAX_SHARED_MODELS && !SharedModelsLru.empty())
@@ -79,7 +103,7 @@ SrChar DefaultModelPath[1024] = {0};
 
 
 
-int sr_getData(void*& out, unsigned long& outSize, double& tick, int& callBack, char * format, unsigned int timeout = 10)
+int sr_getData2(SrTaskResult& result, unsigned int timeout)
 {
     Task v;
 
@@ -95,7 +119,14 @@ int sr_getData(void*& out, unsigned long& outSize, double& tick, int& callBack, 
         sr_set_error("sr_vulkan already stop");
         return -1;
     }
-    callBack = v.callBack;
+    result.callBack = v.callBack;
+    result.inFormat = v.load_format;
+    result.inWidth = v.inWidth;
+    result.inHeight = v.inHeight;
+    result.outWidth = v.outWidth;
+    result.outHeight = v.outHeight;
+    result.modelIndex = v.modelIndex;
+    result.isAnimated = v.isAnimated;
     if (v.fileDate) {
         free(v.fileDate);
         v.fileDate = NULL;
@@ -103,21 +134,66 @@ int sr_getData(void*& out, unsigned long& outSize, double& tick, int& callBack, 
     v.clear_in_image();
     v.clear_out_image();
 
+    result.decodeTick = v.decode_tick;
+    result.procTick = v.proc_tick;
+    result.encodeTick = v.encode_tick;
+    result.isSuc = v.isSuc;
+
     if (!v.isSuc) {
         if (v.out) {
             free(v.out);
             v.out = NULL;
         }
+        result.out = NULL;
+        result.outSize = 0;
+        result.format.clear();
+        result.outWidth = 0;
+        result.outHeight = 0;
+        result.tick = 0;
+        result.err = v.err;
         sr_set_error(v.err.c_str());
         return v.id;
     }
-    out = v.out;
-    outSize = v.outSize;
+    result.out = v.out;
+    result.outSize = v.outSize;
 
     v.out = NULL;
-    snprintf(format, 16, "%s", v.save_format.c_str());
-    tick = v.all_tick;
+    result.format = v.save_format;
+    result.tick = v.all_tick;
+    result.err.clear();
     return v.id;
+}
+
+int sr_getData(void*& out, unsigned long& outSize, double& tick, int& callBack, char * format, unsigned int timeout = 10)
+{
+    SrTaskResult result;
+    int sts = sr_getData2(result, timeout);
+    if (sts <= 0)
+    {
+        return sts;
+    }
+    callBack = result.callBack;
+    if (!result.isSuc)
+    {
+        return sts;
+    }
+    out = result.out;
+    outSize = result.outSize;
+    snprintf(format, 16, "%s", result.format.c_str());
+    tick = result.tick;
+    return sts;
+}
+
+static bool is_valid_model_index(int modelIndex)
+{
+    if (modelIndex < 0)
+        return true;
+    int modelKey = modelIndex / 2;
+    const int builtinCount = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0]));
+    if (modelKey < builtinCount)
+        return true;
+    std::lock_guard<std::mutex> lock(g_load_model);
+    return CustomModels.find(modelKey) != CustomModels.end();
 }
 
 void* sr_decode(void* args)
@@ -131,11 +207,16 @@ void* sr_decode(void* args)
             v.clear_all();
             break;
         }
-        int modelLen = sizeof(AllModel) / sizeof(AllModel[0]) * 2;
-
-        if (v.modelIndex >= (modelLen))
+        if (!is_valid_model_index(v.modelIndex))
         {
-            v.isSuc = false; Tosave.put(v); continue;
+            if (v.fileDate) {
+                free(v.fileDate);
+                v.fileDate = NULL;
+            }
+            v.err = "invalid model index";
+            v.isSuc = false;
+            Tosave.put(v);
+            continue;
         }
         struct timespec start;
         timespec_get(&start, TIME_UTC);
@@ -147,6 +228,12 @@ void* sr_decode(void* args)
         }
         if (isSuc)
         {
+            if (!v.inImage.empty() && v.inImage.front())
+            {
+                v.inWidth = v.inImage.front()->w;
+                v.inHeight = v.inImage.front()->h;
+                v.isAnimated = (v.inImage.size() > 1);
+            }
             if (v.modelIndex < 0 && !v.inImage.empty()) {
                 if (v.toH <= 0 || v.toW <= 0)
                 {
@@ -184,6 +271,11 @@ void* sr_encode(void* args)
         struct timespec start;
         timespec_get(&start, TIME_UTC);
         bool isSuc = to_save(v);
+        if (isSuc && !v.outImage.empty() && v.outImage.front())
+        {
+            v.outWidth = v.outImage.front()->w;
+            v.outHeight = v.outImage.front()->h;
+        }
         v.clear_out_image();
         v.update_encode_ms(start);
         v.update_all_ms();
@@ -853,7 +945,12 @@ int realesrgan_addModel(const SrChar* name, int scale, int noise, int tta_mode, 
 #endif
     evict_shared_models_for_insert();
     RealESRGAN* waifu = new RealESRGAN(GpuId, tta_mode, num_threads, name2);
-    waifu->load(paramfullpath, modelfullpath);
+    if (waifu->load(paramfullpath, modelfullpath) != 0)
+    {
+        delete waifu;
+        sr_set_error("failed to load realesrgan model");
+        return SrError::NotModel;
+    }
     waifu->scale = scale;
     waifu->noise = noise;
     {
@@ -879,6 +976,179 @@ int realesrgan_addModel(const SrChar* name, int scale, int noise, int tta_mode, 
     insert_shared_model(modelKey, sharedModel);
     outModel = sharedModel;
     return 1;
+}
+
+static int realesrgan_addCustomModel(const CustomModelInfo& info, bool tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+{
+#if _WIN32
+    std::wstring wdir = utf8_to_wstring(info.modelDir);
+    std::wstring wname = utf8_to_wstring(info.modelName);
+    std::wstring baseDir = (sr_get_path_size() > 0) ? std::wstring(GlobalModelPath) : std::wstring(DefaultModelPath);
+    std::wstring fullDir;
+    bool isAbs = (!wdir.empty() && ((wdir.size() >= 2 && wdir[1] == L':') || wdir[0] == L'/' || wdir[0] == L'\\'));
+    if (wdir.empty())
+    {
+        fullDir = baseDir;
+    }
+    else if (isAbs)
+    {
+        fullDir = wdir;
+    }
+    else
+    {
+        fullDir = baseDir + L"/" + wdir;
+    }
+    std::wstring paramfullpath = fullDir + L"/" + wname + L".param";
+    std::wstring modelfullpath = fullDir + L"/" + wname + L".bin";
+
+    struct _stat buffer;
+    if (_wstat(paramfullpath.c_str(), &buffer) != 0)
+    {
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %ls\n", ltp->thread_id, paramfullpath.c_str());
+        sr_set_error("custom model param file not found");
+        return SrError::NotModel;
+    }
+    if (_wstat(modelfullpath.c_str(), &buffer) != 0)
+    {
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %ls\n", ltp->thread_id, modelfullpath.c_str());
+        sr_set_error("custom model bin file not found");
+        return SrError::NotModel;
+    }
+#else
+    std::string baseDir = (sr_get_path_size() > 0) ? std::string(GlobalModelPath) : std::string(DefaultModelPath);
+    std::string fullDir;
+    bool isAbs = (!info.modelDir.empty() && info.modelDir[0] == '/');
+    if (info.modelDir.empty())
+    {
+        fullDir = baseDir;
+    }
+    else if (isAbs)
+    {
+        fullDir = info.modelDir;
+    }
+    else
+    {
+        fullDir = baseDir + "/" + info.modelDir;
+    }
+    std::string paramfullpath = fullDir + "/" + info.modelName + ".param";
+    std::string modelfullpath = fullDir + "/" + info.modelName + ".bin";
+
+    struct stat buffer;
+    if (stat(paramfullpath.c_str(), &buffer) != 0)
+    {
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, paramfullpath.c_str());
+        sr_set_error("custom model param file not found");
+        return SrError::NotModel;
+    }
+    if (stat(modelfullpath.c_str(), &buffer) != 0)
+    {
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelfullpath.c_str());
+        sr_set_error("custom model bin file not found");
+        return SrError::NotModel;
+    }
+#endif
+
+    int tilesize = 200;
+    uint32_t heap_budget;
+    if (GpuId == -1) heap_budget = 4000;
+    else heap_budget = ncnn::get_gpu_device(GpuId)->get_heap_budget();
+
+    evict_shared_models_for_insert();
+    RealESRGAN* model = new RealESRGAN(GpuId, tta_mode, num_threads, info.modelName.c_str());
+    if (model->load(paramfullpath, modelfullpath) != 0)
+    {
+        delete model;
+        sr_set_error("failed to load custom model");
+        return SrError::NotModel;
+    }
+    model->scale = info.scale;
+    model->noise = -1;
+    if (heap_budget > 1900)
+        tilesize = 200;
+    else if (heap_budget > 550)
+        tilesize = 100;
+    else if (heap_budget > 190)
+        tilesize = 64;
+    else
+        tilesize = 32;
+    if (GpuId == -1) tilesize = 200;
+
+    model->tilesize = tilesize;
+    model->prepadding = info.prepadding;
+    std::shared_ptr<const SuperResolution> sharedModel(model);
+    insert_shared_model(modelKey, sharedModel);
+    outModel = sharedModel;
+    return 1;
+}
+
+int sr_register_model(const char* modelName, const char* modelDir, int scale, int prepadding)
+{
+    if (!modelName || modelName[0] == '\0')
+    {
+        sr_set_error("invalid modelName");
+        return -1;
+    }
+    if (scale < 1 || scale > 4)
+    {
+        sr_set_error("invalid scale, must be 1, 2, 3, or 4");
+        return -1;
+    }
+    if (prepadding < 0)
+    {
+        sr_set_error("invalid prepadding");
+        return -1;
+    }
+
+    std::string nameStr(modelName);
+    std::string dirStr = modelDir ? std::string(modelDir) : std::string();
+
+    std::lock_guard<std::mutex> lock(g_load_model);
+    for (auto& kv : CustomModels)
+    {
+        if (kv.second.modelName == nameStr && kv.second.modelDir == dirStr)
+        {
+            if (kv.second.scale != scale || kv.second.prepadding != prepadding)
+            {
+                kv.second.scale = scale;
+                kv.second.prepadding = prepadding;
+                auto cached = SharedModels.find(kv.first);
+                if (cached != SharedModels.end())
+                {
+                    SharedModelsLru.erase(cached->second.lruIt);
+                    SharedModels.erase(cached);
+                }
+            }
+            return kv.first * 2;
+        }
+    }
+
+    int modelKey = NextCustomModelKey++;
+    CustomModelInfo info;
+    info.modelName = nameStr;
+    info.modelDir = dirStr;
+    info.scale = scale;
+    info.prepadding = prepadding;
+    CustomModels[modelKey] = info;
+    return modelKey * 2;
+}
+
+std::string sr_get_model_name(int initModel)
+{
+    if (initModel < 0)
+        return std::string();
+    int modelKey = initModel / 2;
+    const int builtinCount = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0]));
+    if (modelKey < builtinCount)
+    {
+        return AllModel[modelKey];
+    }
+    std::lock_guard<std::mutex> lock(g_load_model);
+    auto it = CustomModels.find(modelKey);
+    if (it != CustomModels.end())
+    {
+        return it->second.modelName;
+    }
+    return std::string();
 }
 
 int sr_init()
@@ -1028,14 +1298,22 @@ int sr_init_set(int gpuId2, int cpuNum)
 int sr_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
     std::lock_guard<std::mutex> lock(g_load_model);
-    const int maxModelSize = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0])) * 2;
-    if (initModel < 0 || initModel >= maxModelSize)
+    if (initModel < 0)
     {
         sr_set_error("invalid model index");
         return SrError::NotModel;
     }
 
+    const int builtinCount = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0]));
     int modelIndex = initModel / 2;
+    bool tta = (initModel % 2 == 1);
+
+    if (modelIndex >= builtinCount && CustomModels.find(modelIndex) == CustomModels.end())
+    {
+        sr_set_error("invalid model index");
+        return SrError::NotModel;
+    }
+
     auto it = SharedModels.find(modelIndex);
     if (it != SharedModels.end() && it->second.model)
     {
@@ -1044,9 +1322,26 @@ int sr_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<co
         return 1;
     }
 
+    if (modelIndex >= builtinCount)
+    {
+        const CustomModelInfo& info = CustomModels[modelIndex];
+        sr_printf(stdout, "[SR_VULKAN] thread:%d, load custom model %s, dir:%s, scale:%d, index:%d\n",
+            ltp->thread_id, info.modelName.c_str(), info.modelDir.c_str(), info.scale, modelIndex);
+        if (GpuId == -1)
+        {
+#if _WIN32
+            sr_printf(stderr, L"[SR_VULKAN] RealESRGAN not support cpu model \n");
+#else
+            sr_printf(stderr, "[SR_VULKAN] RealESRGAN not support cpu model \n");
+#endif
+            sr_set_error("RealESRGAN not support cpu model");
+            return SrError::NotSupport;
+        }
+        return realesrgan_addCustomModel(info, tta, NumThreads, modelIndex, ltp, outModel);
+    }
+
     int scale = 1;
     int noise = -1;
-    bool tta = (initModel % 2 == 1);
     const std::string& oldName = AllModel[modelIndex];
 #if _WIN32
     std::wstring name(oldName.begin(), oldName.end());
