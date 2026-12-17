@@ -5,7 +5,7 @@
 
 #include <string>
 
-#include "waifu2x.h"
+#include "sr_base.h"
 // ncnn
 #include "net.h"
 #include "gpu.h"

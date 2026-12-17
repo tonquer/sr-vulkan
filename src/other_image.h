@@ -18,7 +18,7 @@
 #include "stb_image_write.h"
 #define STB_IMAGE_RESIZE_IMPLEMENTATION
 #include "stb_image_resize.h"
-#include "waifu2x_main.h"
+#include "sr_main.h"
 #include "webp_image.h"
 #include "apng_image.h"
 #include "png_image.h"

@@ -1,4 +1,4 @@
-#include "waifu2x_main.h"
+#include "sr_main.h"
 #include "other_image.h"
 
 //#endif // _WIN32
@@ -31,7 +31,7 @@ static void evict_shared_models_for_insert()
         auto it = SharedModels.find(oldestKey);
         if (it != SharedModels.end())
         {
-            waifu2x_printf(stdout, "[SR_VULKAN] evict model %s, index:%d\n", it->second.model->mode_name.c_str(), oldestKey);
+            sr_printf(stdout, "[SR_VULKAN] evict model %s, index:%d\n", it->second.model->mode_name.c_str(), oldestKey);
             SharedModels.erase(it);
         }
     }
@@ -74,25 +74,25 @@ static bool GlobalAutoTransform = true;
 
 static bool IsDebug = false;
 
-Waifu2xChar GlobalModelPath[1024] = {0};
-Waifu2xChar DefaultModelPath[1024] = {0};
+SrChar GlobalModelPath[1024] = {0};
+SrChar DefaultModelPath[1024] = {0};
 
 
 
-int waifu2x_getData(void*& out, unsigned long& outSize, double& tick, int& callBack, char * format, unsigned int timeout = 10)
+int sr_getData(void*& out, unsigned long& outSize, double& tick, int& callBack, char * format, unsigned int timeout = 10)
 {
     Task v;
 
     Tosave.get(v, timeout);
     if (v.id == 0)
     {
-        waifu2x_set_error("waifu2x already stop");
+        sr_set_error("sr_vulkan already stop");
         return -1;
     }
 
     if (v.id == -233)
     {
-        waifu2x_set_error("waifu2x already stop");
+        sr_set_error("sr_vulkan already stop");
         return -1;
     }
     callBack = v.callBack;
@@ -108,7 +108,7 @@ int waifu2x_getData(void*& out, unsigned long& outSize, double& tick, int& callB
             free(v.out);
             v.out = NULL;
         }
-        waifu2x_set_error(v.err.c_str());
+        sr_set_error(v.err.c_str());
         return v.id;
     }
     out = v.out;
@@ -120,7 +120,7 @@ int waifu2x_getData(void*& out, unsigned long& outSize, double& tick, int& callB
     return v.id;
 }
 
-void* waifu2x_decode(void* args)
+void* sr_decode(void* args)
 {
     for (;;)
     {
@@ -169,7 +169,7 @@ void* waifu2x_decode(void* args)
     }
     return NULL;
 }
-void* waifu2x_encode(void* args)
+void* sr_encode(void* args)
 {
     for (;;)
     {
@@ -187,7 +187,7 @@ void* waifu2x_encode(void* args)
         v.clear_out_image();
         v.update_encode_ms(start);
         v.update_all_ms();
-        waifu2x_printf(stdout, "[SR_VULKAN] end encode imageId :%d, decode:%.2fs, proc:%.2fs, encode:%.2fs, \n",
+        sr_printf(stdout, "[SR_VULKAN] end encode imageId :%d, decode:%.2fs, proc:%.2fs, encode:%.2fs, \n",
             v.callBack, v.decode_tick, v.proc_tick, v.encode_tick);
 
         if (isSuc)
@@ -208,7 +208,7 @@ void* waifu2x_encode(void* args)
     }
     return NULL;
 }
-void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, bool tta_mode, LoadThreadParams* ltp)
+void* sr_process_data(Task &v, const SuperResolution* waifu2x, bool tta_mode, LoadThreadParams* ltp)
 {
     struct timespec start;
     timespec_get(&start, TIME_UTC);
@@ -221,11 +221,11 @@ void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, bool tta_mod
 
     if (v.toH <= 0 || v.toW <= 0)
     {
-        waifu2x_printf(stdout, "[SR_VULKAN] start encode thread: %d, imageId :%d, gpu:%s, format:%s, model:%s, noise:%d, scale:%d, to_scale:%.2f, tta:%d, tileSize:%d, to_tile:%d\n",
+        sr_printf(stdout, "[SR_VULKAN] start encode thread: %d, imageId :%d, gpu:%s, format:%s, model:%s, noise:%d, scale:%d, to_scale:%.2f, tta:%d, tileSize:%d, to_tile:%d\n",
             ltp->thread_id, v.callBack, name, v.save_format.c_str(), waifu2x->mode_name.c_str(), waifu2x->noise, waifu2x->scale, v.scale, tta_mode, waifu2x->tilesize, v.tileSize);
     }
     else {
-        waifu2x_printf(stdout, "[SR_VULKAN] start encode thread: %d, imageId :%d, gpu:%s, format:%s, model:%s, noise:%d, scale:%d, to_size:%d_%d, tta:%d, tileSize:%d, to_tile:%d\n",
+        sr_printf(stdout, "[SR_VULKAN] start encode thread: %d, imageId :%d, gpu:%s, format:%s, model:%s, noise:%d, scale:%d, to_size:%d_%d, tta:%d, tileSize:%d, to_tile:%d\n",
             ltp->thread_id, v.callBack, name, v.save_format.c_str(), waifu2x->mode_name.c_str(), waifu2x->noise, waifu2x->scale, v.toW, v.toH, tta_mode, waifu2x->tilesize, v.tileSize);
     }
     int scale_run_count = 1;
@@ -269,7 +269,7 @@ void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, bool tta_mod
         {
             if (i == scale_run_count - 1)
             {
-                waifu2x_printf(stdout, "[SR_VULKAN] start encode thread:%d, imageId :%d, count:%d, frame:%d, h:%d->%d, w:%d->%d \n",
+                sr_printf(stdout, "[SR_VULKAN] start encode thread:%d, imageId :%d, count:%d, frame:%d, h:%d->%d, w:%d->%d \n",
                     ltp->thread_id, v.callBack, i + 1, frame, inimage.h, outimage->h, inimage.w, outimage->w);
                 waifu2x->process(inimage, *outimage, v.tileSize, tta_mode);
                 inimage.release();
@@ -277,7 +277,7 @@ void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, bool tta_mod
             else
             {
                 ncnn::Mat tmpimage(inimage.w * waifu2x->scale, inimage.h * waifu2x->scale, (size_t)inimage.elemsize, (int)inimage.elemsize);
-                waifu2x_printf(stdout, "[SR_VULKAN] start encode thread:%d, imageId :%d, count:%d, frame:%d, h:%d->%d, w:%d->%d \n",
+                sr_printf(stdout, "[SR_VULKAN] start encode thread:%d, imageId :%d, count:%d, frame:%d, h:%d->%d, w:%d->%d \n",
                     ltp->thread_id, v.callBack, i + 1, frame, inimage.h, tmpimage.h, inimage.w, tmpimage.w);
                 waifu2x->process(inimage, tmpimage, v.tileSize, tta_mode);
                 inimage.release();
@@ -293,7 +293,7 @@ void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, bool tta_mod
     return NULL;
 }
 
-void* waifu2x_proc(void* args)
+void* sr_proc(void* args)
 {
     LoadThreadParams* ltp = (LoadThreadParams*)args;
     for (;;)
@@ -306,23 +306,23 @@ void* waifu2x_proc(void* args)
             break;
         }
         std::shared_ptr<const SuperResolution> waifu2x;
-        int sts = waifu2x_check_init_model(v.modelIndex, ltp, waifu2x);
+        int sts = sr_check_init_model(v.modelIndex, ltp, waifu2x);
         if (sts < 0 || !waifu2x)
         {
-            v.err = waifu2x_get_error();
+            v.err = sr_get_error();
             v.isSuc = false;
             Tosave.put(v);
             continue;
         }
 
         bool tta = (v.modelIndex % 2 == 1);
-        waifu2x_process_data(v, waifu2x.get(), tta, ltp);
+        sr_process_data(v, waifu2x.get(), tta, ltp);
     }
     delete ltp;
     return NULL;
 }
 
-void* waifu2x_to_stop(void* args)
+void* sr_to_stop(void* args)
 {
     for (size_t i = 0; i < OtherThreads.size(); i++)
     {
@@ -346,17 +346,17 @@ void* waifu2x_to_stop(void* args)
 
     clear_shared_models();
 
-    waifu2x_clear();
+    sr_clear();
     ncnn::destroy_gpu_instance();
     return 0;
 }
 
-int waifu2x_addModel(const Waifu2xChar* name, int scale2, int noise2, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+int waifu2x_addModel(const SrChar* name, int scale2, int noise2, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
 
-    Waifu2xChar parampath[1024];
-    Waifu2xChar modelpath[1024];
-    if (waifu2x_get_path_size() == 0)
+    SrChar parampath[1024];
+    SrChar modelpath[1024];
+    if (sr_get_path_size() == 0)
     {
 #if _WIN32
         swprintf(parampath, 1024, L"%s/../sr_vulkan_model_waifu2x/models/%s.param", DefaultModelPath, name);
@@ -448,34 +448,34 @@ int waifu2x_addModel(const Waifu2xChar* name, int scale2, int noise2, int tta_mo
     struct _stat buffer;
     if (_wstat((wchar_t *)parampath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        waifu2x_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
+        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
+        return SrError::NotModel;
     }
     if (_wstat((wchar_t *)modelpath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        waifu2x_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
+        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
+        return SrError::NotModel;
     }
 #else
 
     struct stat buffer;
     if (stat((char *)parampath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        waifu2x_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
+        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
+        return SrError::NotModel;
     }
     if (stat((char *)modelpath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, "[SR_VULKAN] thread:%d, ot found path %s\n", ltp->thread_id, modelpath);
-        waifu2x_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, ot found path %s\n", ltp->thread_id, modelpath);
+        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
+        return SrError::NotModel;
     }
 #endif
 
@@ -514,11 +514,11 @@ int waifu2x_addModel(const Waifu2xChar* name, int scale2, int noise2, int tta_mo
     return 1;
 }
 
-int realcugan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+int realcugan_addModel(const SrChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
-    Waifu2xChar parampath[1024];
-    Waifu2xChar modelpath[1024];
-    if (waifu2x_get_path_size() == 0)
+    SrChar parampath[1024];
+    SrChar modelpath[1024];
+    if (sr_get_path_size() == 0)
     {
 #if _WIN32
         swprintf(parampath, 1024, L"%s/../sr_vulkan_model_realcugan/models/%s.param", DefaultModelPath, name);
@@ -547,34 +547,34 @@ int realcugan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mo
     struct _stat buffer;
     if (_wstat((wchar_t*)parampath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        waifu2x_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
+        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
+        return SrError::NotModel;
     }
     if (_wstat((wchar_t*)modelpath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        waifu2x_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
+        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
+        return SrError::NotModel;
     }
 #else
 
     struct stat buffer;
     if (stat((char*)parampath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        waifu2x_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
+        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
+        return SrError::NotModel;
     }
     if (stat((char*)modelpath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        waifu2x_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
+        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
+        return SrError::NotModel;
     }
 #endif
 
@@ -657,12 +657,12 @@ int realcugan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mo
     return 1;
 }
 
-int realsr_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+int realsr_addModel(const SrChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
 
-    Waifu2xChar parampath[1024];
-    Waifu2xChar modelpath[1024];
-    if (waifu2x_get_path_size() == 0)
+    SrChar parampath[1024];
+    SrChar modelpath[1024];
+    if (sr_get_path_size() == 0)
     {
 #if _WIN32
         swprintf(parampath, 1024, L"%s/../sr_vulkan_model_realsr/models/%s.param", DefaultModelPath, name);
@@ -692,34 +692,34 @@ int realsr_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode,
     struct _stat buffer;
     if (_wstat((wchar_t*)parampath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        waifu2x_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
+        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
+        return SrError::NotModel;
     }
     if (_wstat((wchar_t*)modelpath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        waifu2x_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
+        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
+        return SrError::NotModel;
     }
 #else
 
     struct stat buffer;
     if (stat((char*)parampath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        waifu2x_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
+        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
+        return SrError::NotModel;
     }
     if (stat((char*)modelpath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        waifu2x_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
+        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
+        return SrError::NotModel;
     }
 #endif
 
@@ -769,12 +769,12 @@ int realsr_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode,
     return 1;
 }
 
-int realesrgan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+int realesrgan_addModel(const SrChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
 
-    Waifu2xChar parampath[1024];
-    Waifu2xChar modelpath[1024];
-    if (waifu2x_get_path_size() == 0)
+    SrChar parampath[1024];
+    SrChar modelpath[1024];
+    if (sr_get_path_size() == 0)
     {
 #if _WIN32
         swprintf(parampath, 1024, L"%s/../sr_vulkan_model_realesrgan/models/%s.param", DefaultModelPath, name);
@@ -804,34 +804,34 @@ int realesrgan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_m
     struct _stat buffer;
     if (_wstat((wchar_t*)parampath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        waifu2x_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
+        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
+        return SrError::NotModel;
     }
     if (_wstat((wchar_t*)modelpath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        waifu2x_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
+        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
+        return SrError::NotModel;
     }
 #else
 
     struct stat buffer;
     if (stat((char*)parampath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        waifu2x_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
+        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
+        return SrError::NotModel;
     }
     if (stat((char*)modelpath, &buffer) != 0)
     {
-        waifu2x_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        waifu2x_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
-        waifu2x_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
-        return Waifu2xError::NotModel;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
+        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
+        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
+        return SrError::NotModel;
     }
 #endif
 
@@ -881,7 +881,7 @@ int realesrgan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_m
     return 1;
 }
 
-int waifu2x_init()
+int sr_init()
 {
 #if _WIN32
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -890,7 +890,7 @@ int waifu2x_init()
     return ncnn::create_gpu_instance();
 }
 
-int waifu2x_get_path_size()
+int sr_get_path_size()
 {
 #if _WIN32
     return wcslen(GlobalModelPath);
@@ -899,7 +899,7 @@ int waifu2x_get_path_size()
 #endif
 }
 
-int waifu2x_init_default_path(const Waifu2xChar* modelPath2)
+int sr_init_default_path(const SrChar* modelPath2)
 {
 #if _WIN32
     if (modelPath2)
@@ -919,7 +919,7 @@ int waifu2x_init_default_path(const Waifu2xChar* modelPath2)
     return 0;
 }
 
-int waifu2x_init_path(const Waifu2xChar* modelPath2)
+int sr_init_path(const SrChar* modelPath2)
 {
 #if _WIN32
     if (modelPath2)
@@ -939,10 +939,10 @@ int waifu2x_init_path(const Waifu2xChar* modelPath2)
     return 0;
 }
 
-int waifu2x_set_thread_num(int decodeThreadNum, int procThreadNum, int encodeThreadNum) {
+int sr_set_thread_num(int decodeThreadNum, int procThreadNum, int encodeThreadNum) {
     if (decodeThreadNum < 0 || decodeThreadNum > 128 || procThreadNum < 0 || procThreadNum > 128 || encodeThreadNum < 0 || encodeThreadNum > 128) 
     { 
-        waifu2x_set_error("invalid thread num params");
+        sr_set_error("invalid thread num params");
         return -1; 
     };
     TotalJobsProc = procThreadNum;
@@ -952,11 +952,11 @@ int waifu2x_set_thread_num(int decodeThreadNum, int procThreadNum, int encodeThr
 }
 
 
-int waifu2x_init_set(int gpuId2, int cpuNum)
+int sr_init_set(int gpuId2, int cpuNum)
 {
     if (cpuNum < 0 || cpuNum > 128) 
     { 
-        waifu2x_set_error("invalid cpu num params");
+        sr_set_error("invalid cpu num params");
         return -1; 
     };
 
@@ -969,7 +969,7 @@ int waifu2x_init_set(int gpuId2, int cpuNum)
 
     if (gpuId2 < -1 || gpuId2 >= gpu_count)
     {
-        waifu2x_set_error("invalid gpu device index params");
+        sr_set_error("invalid gpu device index params");
         return -1;
     }
     
@@ -992,7 +992,7 @@ int waifu2x_init_set(int gpuId2, int cpuNum)
         NumThreads = 1;
     }
     int modelLen = sizeof(AllModel) / sizeof(AllModel[0]);
-    waifu2x_printf(stdout, "[SR_VULKAN] init thread num, decode:%d, proc:%d, encode:%d, model num:%d\n", TotalJobsDecode, TotalJobsProc, TotalJobsEncode, modelLen);
+    sr_printf(stdout, "[SR_VULKAN] init thread num, decode:%d, proc:%d, encode:%d, model num:%d\n", TotalJobsDecode, TotalJobsProc, TotalJobsEncode, modelLen);
 
     IsExitFlag = false;
     GpuId = gpuId2;
@@ -1004,12 +1004,12 @@ int waifu2x_init_set(int gpuId2, int cpuNum)
 
         for (int j = 0; j < TotalJobsDecode; j++)
         {
-            ncnn::Thread* save_thread = new ncnn::Thread(waifu2x_decode);
+            ncnn::Thread* save_thread = new ncnn::Thread(sr_decode);
             OtherThreads.push_back(save_thread);
         }
         for (int j = 0; j < TotalJobsEncode; j++)
         {
-            ncnn::Thread *load_thread = new ncnn::Thread(waifu2x_encode);
+            ncnn::Thread *load_thread = new ncnn::Thread(sr_encode);
             OtherThreads.push_back(load_thread);
         }
 
@@ -1018,21 +1018,21 @@ int waifu2x_init_set(int gpuId2, int cpuNum)
         {
             LoadThreadParams* ltp = new LoadThreadParams();
             ltp->thread_id = j + 1;
-            ProcThreads[total_jobs_proc_id++] = new ncnn::Thread(waifu2x_proc, (void*)ltp);
+            ProcThreads[total_jobs_proc_id++] = new ncnn::Thread(sr_proc, (void*)ltp);
         }
     }
-    //waifu2x_printf(stdout, "init success, threadNum:%d\n", TotalJobsProc);
+    //sr_printf(stdout, "init success, threadNum:%d\n", TotalJobsProc);
     return 0;
 }
 
-int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+int sr_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
     std::lock_guard<std::mutex> lock(g_load_model);
     const int maxModelSize = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0])) * 2;
     if (initModel < 0 || initModel >= maxModelSize)
     {
-        waifu2x_set_error("invalid model index");
-        return Waifu2xError::NotModel;
+        sr_set_error("invalid model index");
+        return SrError::NotModel;
     }
 
     int modelIndex = initModel / 2;
@@ -1113,41 +1113,41 @@ int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_p
 
     if (oldName.find("REALESRGAN") != std::string::npos)
     {
-        waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
+        sr_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
         if (GpuId == -1)
         {
 #if _WIN32
-            waifu2x_printf(stderr, L"[SR_VULKAN] RealESRGAN not support cpu model \n");
+            sr_printf(stderr, L"[SR_VULKAN] RealESRGAN not support cpu model \n");
 #else
-            waifu2x_printf(stderr, "[SR_VULKAN] RealESRGAN not support cpu model \n");
+            sr_printf(stderr, "[SR_VULKAN] RealESRGAN not support cpu model \n");
 #endif
-            waifu2x_set_error("RealESRGAN not support cpu model");
-            return Waifu2xError::NotSupport;
+            sr_set_error("RealESRGAN not support cpu model");
+            return SrError::NotSupport;
         }
         return realesrgan_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
     }
     else if (oldName.find("REALSR") != std::string::npos)
     {
-        waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
+        sr_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
         return realsr_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
     }
     else if (oldName.find("REALCUGAN") != std::string::npos)
     {
-        waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
+        sr_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
         return realcugan_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
     }
     else if (oldName.find("WAIFU2X") != std::string::npos)
     {
-        waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
+        sr_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
         return waifu2x_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
     }
 
-    waifu2x_set_error("invalid model index");
-    return Waifu2xError::NotModel;
+    sr_set_error("invalid model index");
+    return SrError::NotModel;
 }
 
 
-int waifu2x_addData(const unsigned char* data, unsigned int size, int callBack, int modelIndex, const char* format, unsigned long toW, unsigned long toH, float scale, int tileSize)
+int sr_addData(const unsigned char* data, unsigned int size, int callBack, int modelIndex, const char* format, unsigned long toW, unsigned long toH, float scale, int tileSize)
 {
     Task v;
     AutoTaskId ++;
@@ -1169,7 +1169,7 @@ int waifu2x_addData(const unsigned char* data, unsigned int size, int callBack, 
             free(v.fileDate);
             v.fileDate = NULL;
         }
-        waifu2x_set_error("invalid scale params");
+        sr_set_error("invalid scale params");
         return -1;
     }
 
@@ -1189,11 +1189,11 @@ int waifu2x_addData(const unsigned char* data, unsigned int size, int callBack, 
         free(v.fileDate);
         v.fileDate = NULL;
     }
-    waifu2x_set_error("invalid pictrue format");
+    sr_set_error("invalid pictrue format");
     return -1;
 }
 
-int waifu2x_convert(const unsigned char* data, unsigned int size, const char* format, unsigned long toW, unsigned long toH, void*& out, unsigned long& outSize)
+int sr_convert(const unsigned char* data, unsigned int size, const char* format, unsigned long toW, unsigned long toH, void*& out, unsigned long& outSize)
 {
     Task v;
     AutoTaskId ++;
@@ -1219,7 +1219,7 @@ int waifu2x_convert(const unsigned char* data, unsigned int size, const char* fo
             v.fileDate = NULL;
         }
         if (! isSuc) {
-            waifu2x_set_error("decode pictrue error");            
+            sr_set_error("decode pictrue error");            
             return -1;
         }
         v.outImage = std::move(v.inImage);
@@ -1234,7 +1234,7 @@ int waifu2x_convert(const unsigned char* data, unsigned int size, const char* fo
                 free(v.out);
                 v.out = NULL;
             }
-            waifu2x_set_error(v.err.c_str());
+            sr_set_error(v.err.c_str());
             return -1;
         }
         out = v.out;
@@ -1247,13 +1247,13 @@ int waifu2x_convert(const unsigned char* data, unsigned int size, const char* fo
         free(v.fileDate);
         v.fileDate = NULL;
     }
-    waifu2x_set_error("invalid pictrue format");
+    sr_set_error("invalid pictrue format");
     return -1;
 }
 
-int waifu2x_stop()
+int sr_stop()
 {
-    waifu2x_clear();
+    sr_clear();
     {
         IsExitFlag = true;
         Task end;
@@ -1275,13 +1275,13 @@ int waifu2x_stop()
         Tosave.broadcast();
         Toencode.broadcast();
         Todecode.broadcast();
-        //ncnn::Thread t = ncnn::Thread(waifu2x_to_stop);
-        std::thread(waifu2x_to_stop, nullptr).detach();
+        //ncnn::Thread t = ncnn::Thread(sr_to_stop);
+        std::thread(sr_to_stop, nullptr).detach();
     }
     return 0;
 }
 
-int waifu2x_clear()
+int sr_clear()
 {   
     Toencode.clear();
     Toproc.clear();
@@ -1290,38 +1290,38 @@ int waifu2x_clear()
     return 0;
 }
 
-int waifu2x_set_debug(bool isdebug)
+int sr_set_debug(bool isdebug)
 {
     IsDebug = isdebug;
     return 0;
 }
 
-int waifu2x_set_webp_quality(int webp_quality)
+int sr_set_webp_quality(int webp_quality)
 {
     GlobalWebpQuality = webp_quality;
     return 0;
 }
 
-int waifu2x_set_auto_transform(bool isAutoTransform)
+int sr_set_auto_transform(bool isAutoTransform)
 {
     GlobalAutoTransform = isAutoTransform;
     return 0;
 }
 
-int waifu2x_set_realcugan_syncgap(int syncgap)
+int sr_set_realcugan_syncgap(int syncgap)
 {
     RealcuganSyncgap = syncgap;
     return 0;
 }
 
-int waifu2x_remove_wait(std::set<int>& taskIds)
+int sr_remove_wait(std::set<int>& taskIds)
 {
     Todecode.remove(taskIds);
     Toproc.remove(taskIds);
     return 0;
 }
 
-int waifu2x_remove(std::set<int> &taskIds)
+int sr_remove(std::set<int> &taskIds)
 {
     Toencode.remove(taskIds);
     Toproc.remove(taskIds);
@@ -1330,7 +1330,7 @@ int waifu2x_remove(std::set<int> &taskIds)
     return 0;
 }
 
-int waifu2x_printf(void* p, const char* fmt, ...)
+int sr_printf(void* p, const char* fmt, ...)
 {
     if (IsDebug) {
         FILE* f = (FILE*)p;
@@ -1344,7 +1344,7 @@ int waifu2x_printf(void* p, const char* fmt, ...)
         return 0;
 }
 
-int waifu2x_printf(void* p, const wchar_t* fmt, ...)
+int sr_printf(void* p, const wchar_t* fmt, ...)
 {
     if (IsDebug) {
         FILE* f = (FILE*)p;
@@ -1358,13 +1358,13 @@ int waifu2x_printf(void* p, const wchar_t* fmt, ...)
     return 0;
 }
 
-void waifu2x_set_error(const char* err)
+void sr_set_error(const char* err)
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     ErrMsg = err;
 }
 
-std::string waifu2x_get_error()
+std::string sr_get_error()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     return ErrMsg;

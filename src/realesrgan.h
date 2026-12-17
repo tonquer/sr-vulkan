@@ -3,7 +3,7 @@
 #ifndef REALESRGAN_H
 #define REALESRGAN_H
 
-#include "waifu2x.h"
+#include "sr_base.h"
 #include <string>
 
 // ncnn

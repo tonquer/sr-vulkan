@@ -3,27 +3,7 @@
 #ifndef WAIFU2X_H
 #define WAIFU2X_H
 
-#include <string>
-
-// ncnn
-#include "net.h"
-#include "gpu.h"
-#include "layer.h"
-
-class SuperResolution
-{
-public:
-    virtual ~SuperResolution() = default;
-    virtual int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const { return -1; };
-
-public:
-    // waifu2x parameters
-    int noise;
-    int scale;
-    int tilesize;
-    int prepadding;
-    std::string mode_name;
-};
+#include "sr_base.h"
 
 class Waifu2x: public SuperResolution
 {

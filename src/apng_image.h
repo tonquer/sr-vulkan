@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <vector>
 #include <png.h>
-#include "waifu2x_main.h"
+#include "sr_main.h"
 
 #ifndef SR_NOINLINE
 #if defined(_MSC_VER)

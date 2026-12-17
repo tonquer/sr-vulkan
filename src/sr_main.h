@@ -1,5 +1,5 @@
-#ifndef WAIFU2X_MAIN_H
-#define WAIFU2X_MAIN_H
+#ifndef SR_MAIN_H
+#define SR_MAIN_H
 #include <stdio.h>
 #include <list>
 #include <map>
@@ -28,14 +28,14 @@
 #include <atomic>
 
 #if _WIN32
-typedef wchar_t Waifu2xChar;
+typedef wchar_t SrChar;
 #else
-typedef char Waifu2xChar;
+typedef char SrChar;
 #endif
 
 static std::atomic<bool> IsExitFlag(false);
 
-enum Waifu2xError {
+enum SrError {
     NotModel = -20,
     NotSupport = -30
 };
@@ -257,29 +257,29 @@ public:
     }
 };
 
-int waifu2x_addData(const unsigned char* data, unsigned int size, int callBack, int modelIndex, const char* format, unsigned long toW, unsigned long toH, float scale, int);
-int waifu2x_getData(void*& out, unsigned long& outSize, double& tick, int& callBack, char *, unsigned int timeout);
-int waifu2x_convert(const unsigned char*, unsigned int, const char*, unsigned long, unsigned long, void*&, unsigned long&);
-int waifu2x_init();
-int waifu2x_set_thread_num(int decodeThreadNum, int procThreadNum, int encodeThreadNum);
-int waifu2x_init_set(int gpuId2, int threadNum);
-int waifu2x_init_path(const Waifu2xChar*);
-int waifu2x_init_default_path(const Waifu2xChar*);
-int waifu2x_get_path_size();
-int waifu2x_stop();
-int waifu2x_clear();
-int waifu2x_set_debug(bool);
-int waifu2x_set_webp_quality(int);
-int waifu2x_set_auto_transform(bool);
-int waifu2x_set_realcugan_syncgap(int);
-int waifu2x_printf(void* p, const char* fmt, ...);
-int waifu2x_printf(void* p, const wchar_t* fmt, ...);
-int waifu2x_remove_wait(std::set<int>&);
-int waifu2x_remove(std::set<int>&);
-void waifu2x_set_error(const char* err);
-std::string waifu2x_get_error();
+int sr_addData(const unsigned char* data, unsigned int size, int callBack, int modelIndex, const char* format, unsigned long toW, unsigned long toH, float scale, int);
+int sr_getData(void*& out, unsigned long& outSize, double& tick, int& callBack, char *, unsigned int timeout);
+int sr_convert(const unsigned char*, unsigned int, const char*, unsigned long, unsigned long, void*&, unsigned long&);
+int sr_init();
+int sr_set_thread_num(int decodeThreadNum, int procThreadNum, int encodeThreadNum);
+int sr_init_set(int gpuId2, int threadNum);
+int sr_init_path(const SrChar*);
+int sr_init_default_path(const SrChar*);
+int sr_get_path_size();
+int sr_stop();
+int sr_clear();
+int sr_set_debug(bool);
+int sr_set_webp_quality(int);
+int sr_set_auto_transform(bool);
+int sr_set_realcugan_syncgap(int);
+int sr_printf(void* p, const char* fmt, ...);
+int sr_printf(void* p, const wchar_t* fmt, ...);
+int sr_remove_wait(std::set<int>&);
+int sr_remove(std::set<int>&);
+void sr_set_error(const char* err);
+std::string sr_get_error();
 void signal_handler(int signum);
-int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel);
+int sr_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel);
 
 static std::mutex g_mutex;
 static std::mutex g_load_model;
@@ -385,4 +385,4 @@ static const std::string AllModel[] =
     "REALESRGAN_X4PLUS_UP4X",
     "REALESRGAN_X4PLUSANIME_UP4X"
 };
-#endif // WAIFU2X_MAIN_H
+#endif // SR_MAIN_H

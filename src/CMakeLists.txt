@@ -69,7 +69,7 @@ if(MINGW)
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -municode")
 endif()
 
-add_library(sr-vulkan SHARED spng.c waifu2x_main.cpp waifu2x.cpp realcugan.cpp realsr.cpp waifu2x_py.cpp realesrgan.cpp)
+add_library(sr-vulkan SHARED spng.c sr_main.cpp waifu2x.cpp realcugan.cpp realsr.cpp sr_py.cpp realesrgan.cpp)
 add_dependencies(sr-vulkan generate-spirv)
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/deps_ncnn.cmake)
@@ -80,11 +80,11 @@ message("include " ${Python3_INCLUDE_DIRS})
 
 if(WIN32)
     target_link_directories(sr-vulkan PRIVATE ${Python3_LIBRARY_DIRS})
-    set(WAIFU2X_LINK_LIBRARIES ncnn ${DEPS_CODEC_LIBRARIES} ${Vulkan_LIBRARY} ${PYTHON_LIBRARY})
+    set(SR_LINK_LIBRARIES ncnn ${DEPS_CODEC_LIBRARIES} ${Vulkan_LIBRARY} ${PYTHON_LIBRARY})
 elseif(APPLE)
-    set(WAIFU2X_LINK_LIBRARIES ncnn ${DEPS_CODEC_LIBRARIES} ${Vulkan_LIBRARY})
+    set(SR_LINK_LIBRARIES ncnn ${DEPS_CODEC_LIBRARIES} ${Vulkan_LIBRARY})
 else()
-    set(WAIFU2X_LINK_LIBRARIES ncnn ${DEPS_CODEC_LIBRARIES} )
+    set(SR_LINK_LIBRARIES ncnn ${DEPS_CODEC_LIBRARIES} )
 endif()
 
 if(USE_STATIC_MOLTENVK)
@@ -97,7 +97,7 @@ if(USE_STATIC_MOLTENVK)
     find_library(IOKit NAMES IOKit)
     find_library(IOSurface NAMES IOSurface)
 
-    list(APPEND WAIFU2X_LINK_LIBRARIES
+    list(APPEND SR_LINK_LIBRARIES
         ${Metal}
         ${QuartzCore}
         ${CoreGraphics}
@@ -117,7 +117,7 @@ if(APPLE)
     set_target_properties(sr-vulkan PROPERTIES SUFFIX ".so")
 endif()
 
-target_link_libraries(sr-vulkan ${WAIFU2X_LINK_LIBRARIES})
+target_link_libraries(sr-vulkan ${SR_LINK_LIBRARIES})
 set_target_properties(sr-vulkan PROPERTIES OUTPUT_NAME "sr_vulkan" PREFIX "")
 
 include(GNUInstallDirs)

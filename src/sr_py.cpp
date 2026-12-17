@@ -1,26 +1,26 @@
-#include "waifu2x_py.h"
+#include "sr_py.h"
 
 
 PyMODINIT_FUNC
 PyInit_sr_vulkan(void)
 {
-    return PyModuleDef_Init(&spammodule);
+    return PyModuleDef_Init(&sr_vulkan_module);
 }
 
 static PyObject*
-waifu2x_py_init(PyObject* self, PyObject* args)
+sr_py_init(PyObject* self, PyObject* args)
 {
     if (IsInit)
     {
         return PyLong_FromLong(0);
     }
-    int sts = waifu2x_init();
+    int sts = sr_init();
     IsInit = true;
     return PyLong_FromLong(sts);
 }
 
 static PyObject*
-waifu2x_py_set_thread_num(PyObject* self, PyObject* args, PyObject* kwargs)
+sr_py_set_thread_num(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     if (!IsInit) return PyLong_FromLong(-1);  
     if (IsInitSet) return PyLong_FromLong(-1);  
@@ -32,12 +32,12 @@ waifu2x_py_set_thread_num(PyObject* self, PyObject* args, PyObject* kwargs)
 
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "iii", kwarg_names, &decodeNum, &procNum, &encodeNum))
         return PyLong_FromLong(-2);
-    sts = waifu2x_set_thread_num(decodeNum, procNum, encodeNum);
+    sts = sr_set_thread_num(decodeNum, procNum, encodeNum);
     return PyLong_FromLong(sts);
 }
 
 static PyObject*
-waifu2x_py_init_set(PyObject* self, PyObject* args, PyObject* kwargs)
+sr_py_init_set(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     if (!IsInit) return PyLong_FromLong(-1);
     if (IsInitSet) return PyLong_FromLong(0);
@@ -50,7 +50,7 @@ waifu2x_py_init_set(PyObject* self, PyObject* args, PyObject* kwargs)
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "i|ii", kwarg_names, &gpuId, &cpuNum, &noSetDefaultPath))
         return PyLong_FromLong(-1);
     
-    if (!noSetDefaultPath && waifu2x_get_path_size() <= 0)
+    if (!noSetDefaultPath && sr_get_path_size() <= 0)
     {
         PyObject* pyModule = PyImport_ImportModule("sr_vulkan");
         PyObject* v = PyObject_GetAttrString(pyModule, "__file__");
@@ -67,7 +67,7 @@ waifu2x_py_init_set(PyObject* self, PyObject* args, PyObject* kwargs)
         const wchar_t* path = NULL;
         PyObject* pyPathObj = NULL;
         Py_ssize_t pathLength = 0;
-        //  π”√ "O" ∏Ò ΩªÒ»°Õ®”√∂‘œÛ£¨‘ŸÕ®π˝ PyUnicode_AsWideCharString œ‘ Ω◊™ªª
+        // ‰ΩøÁî® "O" Ê†ºÂºèËé∑ÂèñÈÄöÁî®ÂØπË±°ÔºåÂÜçÈÄöËøá PyUnicode_AsWideCharString ÊòæÂºèËΩ¨Êç¢
         if (!PyArg_Parse(rel, "O", &pyPathObj))
         {
             Py_RETURN_NONE;
@@ -85,15 +85,15 @@ waifu2x_py_init_set(PyObject* self, PyObject* args, PyObject* kwargs)
         const char* path = NULL;
         PyArg_Parse(rel, "s", &path);
 #endif
-        sts = waifu2x_init_default_path(path);
+        sts = sr_init_default_path(path);
     }
-    sts = waifu2x_init_set(gpuId, cpuNum);
+    sts = sr_init_set(gpuId, cpuNum);
     if (!sts) IsInitSet = true;
     return PyLong_FromLong(sts);
 }
 
 static PyObject*
-waifu2x_py_set_webp_quality(PyObject* self, PyObject* args)
+sr_py_set_webp_quality(PyObject* self, PyObject* args)
 {
     int quality=0;
     if (!PyArg_ParseTuple(args, "i", &quality))
@@ -102,23 +102,23 @@ waifu2x_py_set_webp_quality(PyObject* self, PyObject* args)
     {
         return PyLong_FromLong(-1);
     }
-    waifu2x_set_webp_quality(quality);
+    sr_set_webp_quality(quality);
     return PyLong_FromLong(0);
 }
 
 static PyObject*
-waifu2x_py_set_auto_transform(PyObject* self, PyObject* args)
+sr_py_set_auto_transform(PyObject* self, PyObject* args)
 {
     int flag = 0;
     if (!PyArg_ParseTuple(args, "p", &flag))
         return PyLong_FromLong(-1);
-    waifu2x_set_auto_transform(flag);
+    sr_set_auto_transform(flag);
     return PyLong_FromLong(0);
 }
 
 
 static PyObject*
-waifu2x_py_set_realcugan_syncgap(PyObject* self, PyObject* args)
+sr_py_set_realcugan_syncgap(PyObject* self, PyObject* args)
 {
     int syncgap = 0;
     if (!PyArg_ParseTuple(args, "i", &syncgap))
@@ -127,41 +127,41 @@ waifu2x_py_set_realcugan_syncgap(PyObject* self, PyObject* args)
     {
         return PyLong_FromLong(-1);
     }
-    waifu2x_set_realcugan_syncgap(syncgap);
+    sr_set_realcugan_syncgap(syncgap);
     return PyLong_FromLong(0);
 }
 
 static PyObject*
-waifu2x_py_clear(PyObject* self, PyObject* args)
+sr_py_clear(PyObject* self, PyObject* args)
 {
     if (!IsInitSet)
     {
         return PyLong_FromLong(0);
     }
-    waifu2x_clear();
+    sr_clear();
     return PyLong_FromLong(0);
 }
 
 
 static PyObject*
-waifu2x_py_get_error(PyObject* self, PyObject* args)
+sr_py_get_error(PyObject* self, PyObject* args)
 {
-    std::string err = waifu2x_get_error();
+    std::string err = sr_get_error();
     return PyUnicode_FromString(err.c_str());
 }
 
 static PyObject*
-waifu2x_py_set_debug(PyObject* self, PyObject* args)
+sr_py_set_debug(PyObject* self, PyObject* args)
 {
     unsigned int isDebug;
     if (!PyArg_ParseTuple(args, "i", &isDebug))
         Py_RETURN_NONE;
-    waifu2x_set_debug(bool(isDebug));
+    sr_set_debug(bool(isDebug));
     return PyLong_FromLong(0);
 }
 
 static PyObject*
-waifu2x_py_get_model_name(PyObject* self, PyObject* args)
+sr_py_get_model_name(PyObject* self, PyObject* args)
 {
     int modelIndex = 0;
     if (!PyArg_ParseTuple(args, "i", &modelIndex))
@@ -171,7 +171,7 @@ waifu2x_py_get_model_name(PyObject* self, PyObject* args)
     char errMsg[512];
     if (modelIndex < 0 || modelIndex >= len) {
         sprintf(errMsg, "[SR_VULKAN] index error, index:%d, max_index:%d", modelIndex, len);
-        waifu2x_set_error(errMsg);
+        sr_set_error(errMsg);
         Py_RETURN_NONE;
     }
     std::string name = AllModel[modelIndex];
@@ -179,19 +179,19 @@ waifu2x_py_get_model_name(PyObject* self, PyObject* args)
 }
 
 static PyObject*
-waifu2x_py_set_path(PyObject* self, PyObject* args)
+sr_py_set_path(PyObject* self, PyObject* args)
 {
     int sts;
 #if _WIN32
     const wchar_t* modelPath = 0;
-    PyObject* pyModelPathObj = NULL; // …˘√˜ PyObject ÷∏’ÎΩ” ’≤Œ ˝
-    if (!PyArg_ParseTuple(args, "|O", &pyModelPathObj)) //  π”√ "O" ∏Ò ΩªÒ»°Õ®”√∂‘œÛ
+    PyObject* pyModelPathObj = NULL; // Â£∞Êòé PyObject ÊåáÈíàÊé•Êî∂ÂèÇÊï∞
+    if (!PyArg_ParseTuple(args, "|O", &pyModelPathObj)) // ‰ΩøÁî® "O" Ê†ºÂºèËé∑ÂèñÈÄöÁî®ÂØπË±°
     {
         Py_RETURN_NONE;
     }
     if (pyModelPathObj && pyModelPathObj != Py_None) 
     {
-        modelPath = PyUnicode_AsWideCharString(pyModelPathObj, NULL);  // ◊™ªªŒ™ wchar_t*
+        modelPath = PyUnicode_AsWideCharString(pyModelPathObj, NULL);  // ËΩ¨Êç¢‰∏∫ wchar_t*
         if (!modelPath) 
         {
             Py_RETURN_NONE;
@@ -205,7 +205,7 @@ waifu2x_py_set_path(PyObject* self, PyObject* args)
 
     if (modelPath)
     {
-        sts = waifu2x_init_path(modelPath);
+        sts = sr_init_path(modelPath);
     }
     else
     {
@@ -222,7 +222,7 @@ waifu2x_py_set_path(PyObject* self, PyObject* args)
         const wchar_t* path = NULL;
         PyObject* pyPathObj = NULL;
         Py_ssize_t pathLength = 0;
-        //  π”√ "O" ∏Ò ΩªÒ»°Õ®”√∂‘œÛ£¨‘ŸÕ®π˝ PyUnicode_AsWideCharString œ‘ Ω◊™ªª
+        // ‰ΩøÁî® "O" Ê†ºÂºèËé∑ÂèñÈÄöÁî®ÂØπË±°ÔºåÂÜçÈÄöËøá PyUnicode_AsWideCharString ÊòæÂºèËΩ¨Êç¢
         if (!PyArg_Parse(rel, "O", &pyPathObj)) 
         {
             Py_RETURN_NONE;
@@ -240,13 +240,13 @@ waifu2x_py_set_path(PyObject* self, PyObject* args)
         const char* path = NULL;
         PyArg_Parse(rel, "s", &path);
 #endif
-        sts = waifu2x_init_path(path);
+        sts = sr_init_path(path);
     }
     return PyLong_FromLong(sts);
 }
 
 static PyObject*
-waifu2x_py_remove_wait(PyObject* self, PyObject* args, PyObject* kwargs)
+sr_py_remove_wait(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     if (!IsInitSet)
     {
@@ -271,12 +271,12 @@ waifu2x_py_remove_wait(PyObject* self, PyObject* args, PyObject* kwargs)
         PyArg_Parse(list_item, "n", &taskId);
         taskIds.insert(taskId);
     }
-    waifu2x_remove_wait(taskIds);
+    sr_remove_wait(taskIds);
     return PyLong_FromLong(0);
 }
 
 static PyObject*
-waifu2x_py_remove(PyObject* self, PyObject* args, PyObject* kwargs)
+sr_py_remove(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     if (!IsInitSet)
     {
@@ -302,17 +302,17 @@ waifu2x_py_remove(PyObject* self, PyObject* args, PyObject* kwargs)
         PyArg_Parse(list_item, "n", &taskId);
         taskIds.insert(taskId);
     }
-    waifu2x_remove(taskIds);
+    sr_remove(taskIds);
     return PyLong_FromLong(0);
 }
 
 
 static PyObject*
-waifu2x_py_add(PyObject* self, PyObject* args, PyObject* kwargs)
+sr_py_add(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     if (!IsInitSet)
     {
-        waifu2x_set_error("waifu2x not init");
+        sr_set_error("sr_vulkan not init");
         return PyLong_FromLong(-1);
     }
     const char* b = NULL;
@@ -333,7 +333,7 @@ waifu2x_py_add(PyObject* self, PyObject* args, PyObject* kwargs)
         char* kwarg_names2[] = { (char*)"data",(char*)"modelIndex",(char*)"backId", (char*)"width", (char*)"height",(char*)"format", (char*)"tileSize", NULL};
         if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y#iiii|si", kwarg_names2, &b, &size, &modelIndex, &callBack, &width, &high, &format, &tileSize))
         {
-            waifu2x_set_error("invalid params");
+            sr_set_error("invalid params");
             return PyLong_FromLong(-2);
         }
     }
@@ -341,7 +341,7 @@ waifu2x_py_add(PyObject* self, PyObject* args, PyObject* kwargs)
     //fprintf(stdout, "point:%p, size:%d, index:%d, back:%d, scale:%f \n", b, size, modelIndex, callBack, scale);
     if (!b)
     {
-        waifu2x_set_error("invalid data");
+        sr_set_error("invalid data");
         return PyLong_FromLong(-3);
     }
     //b = (unsigned char* )PyBytes_AsString((PyObject*)c);
@@ -351,14 +351,14 @@ waifu2x_py_add(PyObject* self, PyObject* args, PyObject* kwargs)
     save = PyEval_SaveThread();
     data = (unsigned char*)malloc(size);
     memcpy(data, b, size);
-    sts = waifu2x_addData(data, size, callBack, modelIndex, format, width, high, scale, tileSize);
+    sts = sr_addData(data, size, callBack, modelIndex, format, width, high, scale, tileSize);
     PyEval_RestoreThread(save);
 
     return PyLong_FromLong(sts);
 }
 
 static PyObject*
-waifu2x_py_convert(PyObject* self, PyObject* args, PyObject* kwargs)
+sr_py_convert(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     const char* b = NULL;
     Py_ssize_t size;
@@ -372,14 +372,14 @@ waifu2x_py_convert(PyObject* self, PyObject* args, PyObject* kwargs)
     char* kwarg_names[] = { (char*)"data",(char*)"format", (char *)"width", (char *)"height", NULL };
     if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y#s|ii", kwarg_names, &b, &size, &format, &width, &height))
     {
-        waifu2x_set_error("invalid params");
+        sr_set_error("invalid params");
         Py_RETURN_NONE;
     }
         
     //fprintf(stdout, "point:%p, size:%d, index:%d, back:%d, scale:%f \n", b, size, modelIndex, callBack, scale);
     if (!b)
     {
-        waifu2x_set_error("invalid data");
+        sr_set_error("invalid data");
         Py_RETURN_NONE;
     }
     //b = (unsigned char* )PyBytes_AsString((PyObject*)c);
@@ -389,7 +389,7 @@ waifu2x_py_convert(PyObject* self, PyObject* args, PyObject* kwargs)
     save = PyEval_SaveThread();
     data = (unsigned char*)malloc(size);
     memcpy(data, b, size);
-    sts = waifu2x_convert(data, size, format, width, height, out, outSize);
+    sts = sr_convert(data, size, format, width, height, out, outSize);
     PyEval_RestoreThread(save);
     if (sts <= 0)
     {
@@ -401,7 +401,7 @@ waifu2x_py_convert(PyObject* self, PyObject* args, PyObject* kwargs)
 }
 
 static PyObject*
-waifu2x_py_get_info(PyObject* self, PyObject* args)
+sr_py_get_info(PyObject* self, PyObject* args)
 {
     if (!IsInit)
     {
@@ -424,7 +424,7 @@ waifu2x_py_get_info(PyObject* self, PyObject* args)
 
 
 static PyObject*
-waifu2x_py_get_gpu_core(PyObject* self, PyObject* args, PyObject* kwargs)
+sr_py_get_gpu_core(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     if (!IsInit)
     {
@@ -449,7 +449,7 @@ waifu2x_py_get_gpu_core(PyObject* self, PyObject* args, PyObject* kwargs)
 }
 
 static PyObject*
-waifu2x_py_get_cpu_core(PyObject* self, PyObject* args)
+sr_py_get_cpu_core(PyObject* self, PyObject* args)
 {
     if (!IsInit)
     {
@@ -461,11 +461,11 @@ waifu2x_py_get_cpu_core(PyObject* self, PyObject* args)
 
 
 static PyObject*
-waifu2x_py_load(PyObject* self, PyObject* args, PyObject* kwargs)
+sr_py_load(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     if (!IsInitSet) 
     { 
-        waifu2x_set_error("waifu2x not init");
+        sr_set_error("sr_vulkan not init");
         Py_RETURN_NONE; 
     }
     void* out = NULL;
@@ -480,7 +480,7 @@ waifu2x_py_load(PyObject* self, PyObject* args, PyObject* kwargs)
     save = PyEval_SaveThread();
     char format[16] = "";
 
-    int sts = waifu2x_getData(out, outSize, tick, callBack, format, block);
+    int sts = sr_getData(out, outSize, tick, callBack, format, block);
     PyEval_RestoreThread(save);
     if (sts <= 0)
     {
@@ -492,7 +492,7 @@ waifu2x_py_load(PyObject* self, PyObject* args, PyObject* kwargs)
 }
 
 static PyObject*
-waifu2x_py_stop(PyObject* self, PyObject* args, PyObject* kwargs)
+sr_py_stop(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     if (!IsInit)
     {
@@ -506,14 +506,14 @@ waifu2x_py_stop(PyObject* self, PyObject* args, PyObject* kwargs)
     IsInitSet = false;
     PyThreadState* save;
     save = PyEval_SaveThread();
-    int sts = waifu2x_stop();
+    int sts = sr_stop();
     PyEval_RestoreThread(save);
     return PyLong_FromLong(sts);
 }
 
 
 static PyObject*
-waifu2x_py_version(PyObject* self, PyObject* args)
+sr_py_version(PyObject* self, PyObject* args)
 {
     PyObject* data = Py_BuildValue("s", Version);
     return data;
