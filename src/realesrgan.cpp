@@ -56,10 +56,12 @@ RealESRGAN::RealESRGAN(int gpuid, bool _tta_mode, int num_threads, const char* n
 
     realesrgan_preproc = 0;
     realesrgan_postproc = 0;
+    realesrgan_preproc_tta = 0;
+    realesrgan_postproc_tta = 0;
     bicubic_2x = 0;
     bicubic_3x = 0;
     bicubic_4x = 0;
-    tta_mode = _tta_mode;
+    (void)_tta_mode;
     mode_name = name;
 }
 
@@ -69,6 +71,8 @@ RealESRGAN::~RealESRGAN()
     {
         delete realesrgan_preproc;
         delete realesrgan_postproc;
+        delete realesrgan_preproc_tta;
+        delete realesrgan_postproc_tta;
     }
 
     bicubic_2x->destroy_pipeline(net.opt);
@@ -130,37 +134,32 @@ int RealESRGAN::load(const std::string& parampath, const std::string& modelpath)
         realesrgan_postproc = new ncnn::Pipeline(net.vulkan_device());
         realesrgan_postproc->set_optimal_local_size_xyz(32, 32, 3);
 
-        if (tta_mode)
-        {
-            if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed) && net.opt.use_int8_storage)
-                realesrgan_preproc->create(realesrgan_preproc_tta_int8s_spv_data, sizeof(realesrgan_preproc_tta_int8s_spv_data), specializations);
-            else if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed))
-                realesrgan_preproc->create(realesrgan_preproc_tta_fp16s_spv_data, sizeof(realesrgan_preproc_tta_fp16s_spv_data), specializations);
-            else
-                realesrgan_preproc->create(realesrgan_preproc_tta_spv_data, sizeof(realesrgan_preproc_tta_spv_data), specializations);
+        realesrgan_preproc_tta = new ncnn::Pipeline(net.vulkan_device());
+        realesrgan_preproc_tta->set_optimal_local_size_xyz(32, 32, 3);
 
-            if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed) && net.opt.use_int8_storage)
-                realesrgan_postproc->create(realesrgan_postproc_tta_int8s_spv_data, sizeof(realesrgan_postproc_tta_int8s_spv_data), specializations);
-            else if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed))
-                realesrgan_postproc->create(realesrgan_postproc_tta_fp16s_spv_data, sizeof(realesrgan_postproc_tta_fp16s_spv_data), specializations);
-            else
-                realesrgan_postproc->create(realesrgan_postproc_tta_spv_data, sizeof(realesrgan_postproc_tta_spv_data), specializations);
+        realesrgan_postproc_tta = new ncnn::Pipeline(net.vulkan_device());
+        realesrgan_postproc_tta->set_optimal_local_size_xyz(32, 32, 3);
+
+        if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed) && net.opt.use_int8_storage)
+        {
+            realesrgan_preproc->create(realesrgan_preproc_int8s_spv_data, sizeof(realesrgan_preproc_int8s_spv_data), specializations);
+            realesrgan_postproc->create(realesrgan_postproc_int8s_spv_data, sizeof(realesrgan_postproc_int8s_spv_data), specializations);
+            realesrgan_preproc_tta->create(realesrgan_preproc_tta_int8s_spv_data, sizeof(realesrgan_preproc_tta_int8s_spv_data), specializations);
+            realesrgan_postproc_tta->create(realesrgan_postproc_tta_int8s_spv_data, sizeof(realesrgan_postproc_tta_int8s_spv_data), specializations);
+        }
+        else if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed))
+        {
+            realesrgan_preproc->create(realesrgan_preproc_fp16s_spv_data, sizeof(realesrgan_preproc_fp16s_spv_data), specializations);
+            realesrgan_postproc->create(realesrgan_postproc_fp16s_spv_data, sizeof(realesrgan_postproc_fp16s_spv_data), specializations);
+            realesrgan_preproc_tta->create(realesrgan_preproc_tta_fp16s_spv_data, sizeof(realesrgan_preproc_tta_fp16s_spv_data), specializations);
+            realesrgan_postproc_tta->create(realesrgan_postproc_tta_fp16s_spv_data, sizeof(realesrgan_postproc_tta_fp16s_spv_data), specializations);
         }
         else
         {
-            if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed) && net.opt.use_int8_storage)
-                realesrgan_preproc->create(realesrgan_preproc_int8s_spv_data, sizeof(realesrgan_preproc_int8s_spv_data), specializations);
-            else if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed))
-                realesrgan_preproc->create(realesrgan_preproc_fp16s_spv_data, sizeof(realesrgan_preproc_fp16s_spv_data), specializations);
-            else
-                realesrgan_preproc->create(realesrgan_preproc_spv_data, sizeof(realesrgan_preproc_spv_data), specializations);
-
-            if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed) && net.opt.use_int8_storage)
-                realesrgan_postproc->create(realesrgan_postproc_int8s_spv_data, sizeof(realesrgan_postproc_int8s_spv_data), specializations);
-            else if ((net.opt.use_fp16_storage || net.opt.use_fp16_packed))
-                realesrgan_postproc->create(realesrgan_postproc_fp16s_spv_data, sizeof(realesrgan_postproc_fp16s_spv_data), specializations);
-            else
-                realesrgan_postproc->create(realesrgan_postproc_spv_data, sizeof(realesrgan_postproc_spv_data), specializations);
+            realesrgan_preproc->create(realesrgan_preproc_spv_data, sizeof(realesrgan_preproc_spv_data), specializations);
+            realesrgan_postproc->create(realesrgan_postproc_spv_data, sizeof(realesrgan_postproc_spv_data), specializations);
+            realesrgan_preproc_tta->create(realesrgan_preproc_tta_spv_data, sizeof(realesrgan_preproc_tta_spv_data), specializations);
+            realesrgan_postproc_tta->create(realesrgan_postproc_tta_spv_data, sizeof(realesrgan_postproc_tta_spv_data), specializations);
         }
     }
 
@@ -205,7 +204,7 @@ int RealESRGAN::load(const std::string& parampath, const std::string& modelpath)
     return 0;
 }
 
-int RealESRGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2) const
+int RealESRGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -355,7 +354,7 @@ int RealESRGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tiles
                     dispatcher.h = in_tile_gpu[0].h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realesrgan_preproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realesrgan_preproc_tta, bindings, constants, dispatcher);
                 }
 
                 // realesrgan
@@ -433,7 +432,7 @@ int RealESRGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tiles
                     dispatcher.h = out_gpu.h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realesrgan_postproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realesrgan_postproc_tta, bindings, constants, dispatcher);
                 }
             }
             else

@@ -25,8 +25,10 @@ Waifu2x::Waifu2x(int gpuid, bool _tta_mode, int num_threads, const char* name)
 
     waifu2x_preproc = 0;
     waifu2x_postproc = 0;
+    waifu2x_preproc_tta = 0;
+    waifu2x_postproc_tta = 0;
     bicubic_2x = 0;
-    tta_mode = _tta_mode;
+    (void)_tta_mode;
     mode_name = name;
 }
 
@@ -36,6 +38,8 @@ Waifu2x::~Waifu2x()
     {
         delete waifu2x_preproc;
         delete waifu2x_postproc;
+        delete waifu2x_preproc_tta;
+        delete waifu2x_postproc_tta;
     }
 
     bicubic_2x->destroy_pipeline(net.opt);
@@ -102,13 +106,7 @@ int Waifu2x::load(const std::string& parampath, const std::string& modelpath)
             static ncnn::Mutex lock;
             {
                 ncnn::MutexLockGuard guard(lock);
-                if (spirv.empty())
-                {
-                    if (tta_mode)
-                        compile_spirv_module(waifu2x_preproc_tta_comp_data, sizeof(waifu2x_preproc_tta_comp_data), net.opt, spirv);
-                    else
-                        compile_spirv_module(waifu2x_preproc_comp_data, sizeof(waifu2x_preproc_comp_data), net.opt, spirv);
-                }
+                compile_spirv_module(waifu2x_preproc_comp_data, sizeof(waifu2x_preproc_comp_data), net.opt, spirv);
             }
 
             waifu2x_preproc = new ncnn::Pipeline(vkdev);
@@ -121,18 +119,38 @@ int Waifu2x::load(const std::string& parampath, const std::string& modelpath)
             static ncnn::Mutex lock;
             {
                 ncnn::MutexLockGuard guard(lock);
-                if (spirv.empty())
-                {
-                    if (tta_mode)
-                        compile_spirv_module(waifu2x_postproc_tta_comp_data, sizeof(waifu2x_postproc_tta_comp_data), net.opt, spirv);
-                    else
-                        compile_spirv_module(waifu2x_postproc_comp_data, sizeof(waifu2x_postproc_comp_data), net.opt, spirv);
-                }
+                compile_spirv_module(waifu2x_preproc_tta_comp_data, sizeof(waifu2x_preproc_tta_comp_data), net.opt, spirv);
+            }
+
+            waifu2x_preproc_tta = new ncnn::Pipeline(vkdev);
+            waifu2x_preproc_tta->set_optimal_local_size_xyz(8, 8, 3);
+            waifu2x_preproc_tta->create(spirv.data(), spirv.size() * 4, specializations);
+        }
+
+        {
+            std::vector<uint32_t> spirv;
+            static ncnn::Mutex lock;
+            {
+                ncnn::MutexLockGuard guard(lock);
+                compile_spirv_module(waifu2x_postproc_comp_data, sizeof(waifu2x_postproc_comp_data), net.opt, spirv);
             }
 
             waifu2x_postproc = new ncnn::Pipeline(vkdev);
             waifu2x_postproc->set_optimal_local_size_xyz(8, 8, 3);
             waifu2x_postproc->create(spirv.data(), spirv.size() * 4, specializations);
+        }
+
+        {
+            std::vector<uint32_t> spirv;
+            static ncnn::Mutex lock;
+            {
+                ncnn::MutexLockGuard guard(lock);
+                compile_spirv_module(waifu2x_postproc_tta_comp_data, sizeof(waifu2x_postproc_tta_comp_data), net.opt, spirv);
+            }
+
+            waifu2x_postproc_tta = new ncnn::Pipeline(vkdev);
+            waifu2x_postproc_tta->set_optimal_local_size_xyz(8, 8, 3);
+            waifu2x_postproc_tta->create(spirv.data(), spirv.size() * 4, specializations);
         }
     }
 
@@ -153,12 +171,12 @@ int Waifu2x::load(const std::string& parampath, const std::string& modelpath)
     return 0;
 }
 
-int Waifu2x::process(const ncnn::Mat& inimage, ncnn::Mat& outimage,int tilesize2) const
+int Waifu2x::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2, bool tta_mode) const
 {
     if (!vkdev)
     {
         // cpu only
-        return process_cpu(inimage, outimage, tilesize2);
+        return process_cpu(inimage, outimage, tilesize2, tta_mode);
     }
 
     if (noise == -1 && scale == 1)
@@ -334,7 +352,7 @@ int Waifu2x::process(const ncnn::Mat& inimage, ncnn::Mat& outimage,int tilesize2
                     dispatcher.h = in_tile_gpu[0].h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(waifu2x_preproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(waifu2x_preproc_tta, bindings, constants, dispatcher);
                 }
 
                 // waifu2x
@@ -400,7 +418,7 @@ int Waifu2x::process(const ncnn::Mat& inimage, ncnn::Mat& outimage,int tilesize2
                     dispatcher.h = out_gpu.h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(waifu2x_postproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(waifu2x_postproc_tta, bindings, constants, dispatcher);
                 }
             }
             else
@@ -557,7 +575,7 @@ int Waifu2x::process(const ncnn::Mat& inimage, ncnn::Mat& outimage,int tilesize2
     return 0;
 }
 
-int Waifu2x::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2) const
+int Waifu2x::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2, bool tta_mode) const
 {
     if (noise == -1 && scale == 1)
     {

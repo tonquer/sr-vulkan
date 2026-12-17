@@ -14,7 +14,7 @@ class SuperResolution
 {
 public:
     virtual ~SuperResolution() = default;
-    virtual int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0) const { return -1; };
+    virtual int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const { return -1; };
 
 public:
     // waifu2x parameters
@@ -22,7 +22,6 @@ public:
     int scale;
     int tilesize;
     int prepadding;
-    bool tta_mode;
     std::string mode_name;
 };
 
@@ -38,15 +37,17 @@ public:
     int load(const std::string& parampath, const std::string& modelpath);
 #endif
 
-    int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize=0) const;
+    int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const;
 
-    int process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize=0) const;
+    int process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const;
 
 private:
     ncnn::VulkanDevice* vkdev;
     ncnn::Net net;
     ncnn::Pipeline* waifu2x_preproc;
     ncnn::Pipeline* waifu2x_postproc;
+    ncnn::Pipeline* waifu2x_preproc_tta;
+    ncnn::Pipeline* waifu2x_postproc_tta;
     ncnn::Layer* bicubic_2x;
 };
 

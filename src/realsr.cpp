@@ -22,8 +22,10 @@ RealSR::RealSR(int gpuid, bool _tta_mode, int num_threads, const char* name)
 
     realsr_preproc = 0;
     realsr_postproc = 0;
+    realsr_preproc_tta = 0;
+    realsr_postproc_tta = 0;
     bicubic_4x = 0;
-    tta_mode = _tta_mode;
+    (void)_tta_mode;
     mode_name = name;
 }
 
@@ -33,6 +35,8 @@ RealSR::~RealSR()
     {
         delete realsr_preproc;
         delete realsr_postproc;
+        delete realsr_preproc_tta;
+        delete realsr_postproc_tta;
     }
 
     bicubic_4x->destroy_pipeline(net.opt);
@@ -99,13 +103,7 @@ int RealSR::load(const std::string& parampath, const std::string& modelpath)
             static ncnn::Mutex lock;
             {
                 ncnn::MutexLockGuard guard(lock);
-                if (spirv.empty())
-                {
-                    if (tta_mode)
-                        compile_spirv_module(realsr_preproc_tta_comp_data, sizeof(realsr_preproc_tta_comp_data), net.opt, spirv);
-                    else
-                        compile_spirv_module(realsr_preproc_comp_data, sizeof(realsr_preproc_comp_data), net.opt, spirv);
-                }
+                compile_spirv_module(realsr_preproc_comp_data, sizeof(realsr_preproc_comp_data), net.opt, spirv);
             }
 
             realsr_preproc = new ncnn::Pipeline(vkdev);
@@ -118,18 +116,38 @@ int RealSR::load(const std::string& parampath, const std::string& modelpath)
             static ncnn::Mutex lock;
             {
                 ncnn::MutexLockGuard guard(lock);
-                if (spirv.empty())
-                {
-                    if (tta_mode)
-                        compile_spirv_module(realsr_postproc_tta_comp_data, sizeof(realsr_postproc_tta_comp_data), net.opt, spirv);
-                    else
-                        compile_spirv_module(realsr_postproc_comp_data, sizeof(realsr_postproc_comp_data), net.opt, spirv);
-                }
+                compile_spirv_module(realsr_preproc_tta_comp_data, sizeof(realsr_preproc_tta_comp_data), net.opt, spirv);
+            }
+
+            realsr_preproc_tta = new ncnn::Pipeline(vkdev);
+            realsr_preproc_tta->set_optimal_local_size_xyz(8, 8, 3);
+            realsr_preproc_tta->create(spirv.data(), spirv.size() * 4, specializations);
+        }
+
+        {
+            std::vector<uint32_t> spirv;
+            static ncnn::Mutex lock;
+            {
+                ncnn::MutexLockGuard guard(lock);
+                compile_spirv_module(realsr_postproc_comp_data, sizeof(realsr_postproc_comp_data), net.opt, spirv);
             }
 
             realsr_postproc = new ncnn::Pipeline(vkdev);
             realsr_postproc->set_optimal_local_size_xyz(8, 8, 3);
             realsr_postproc->create(spirv.data(), spirv.size() * 4, specializations);
+        }
+
+        {
+            std::vector<uint32_t> spirv;
+            static ncnn::Mutex lock;
+            {
+                ncnn::MutexLockGuard guard(lock);
+                compile_spirv_module(realsr_postproc_tta_comp_data, sizeof(realsr_postproc_tta_comp_data), net.opt, spirv);
+            }
+
+            realsr_postproc_tta = new ncnn::Pipeline(vkdev);
+            realsr_postproc_tta->set_optimal_local_size_xyz(8, 8, 3);
+            realsr_postproc_tta->create(spirv.data(), spirv.size() * 4, specializations);
         }
     }
 
@@ -150,12 +168,12 @@ int RealSR::load(const std::string& parampath, const std::string& modelpath)
     return 0;
 }
 
-int RealSR::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2) const
+int RealSR::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2, bool tta_mode) const
 {
     if (!vkdev)
     {
         // cpu only
-        return process_cpu(inimage, outimage, tilesize2);
+        return process_cpu(inimage, outimage, tilesize2, tta_mode);
     }
 
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
@@ -306,7 +324,7 @@ int RealSR::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2
                     dispatcher.h = in_tile_gpu[0].h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realsr_preproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realsr_preproc_tta, bindings, constants, dispatcher);
                 }
 
                 // realsr
@@ -376,7 +394,7 @@ int RealSR::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2
                     dispatcher.h = out_gpu.h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realsr_postproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realsr_postproc_tta, bindings, constants, dispatcher);
                 }
             }
             else
@@ -535,7 +553,7 @@ int RealSR::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2
     return 0;
 }
 
-int RealSR::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2) const
+int RealSR::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tilesize2, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;

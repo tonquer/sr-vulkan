@@ -23,12 +23,14 @@ public:
     int load(const std::string& parampath, const std::string& modelpath);
 #endif
 
-    int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const;
+    int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const;
 
 private:
     ncnn::Net net;
     ncnn::Pipeline* realesrgan_preproc;
     ncnn::Pipeline* realesrgan_postproc;
+    ncnn::Pipeline* realesrgan_preproc_tta;
+    ncnn::Pipeline* realesrgan_postproc_tta;
     ncnn::Layer* bicubic_2x;
     ncnn::Layer* bicubic_3x;
     ncnn::Layer* bicubic_4x;

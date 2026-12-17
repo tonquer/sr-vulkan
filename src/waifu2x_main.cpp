@@ -13,6 +13,53 @@ static TaskQueue Toproc;
 static TaskQueue Toencode;
 static TaskQueue Tosave;
 
+static const size_t MAX_SHARED_MODELS = 5;
+struct SharedModelEntry
+{
+    std::shared_ptr<const SuperResolution> model;
+    std::list<int>::iterator lruIt;
+};
+static std::map<int, SharedModelEntry> SharedModels;
+static std::list<int> SharedModelsLru;
+
+static void evict_shared_models_for_insert()
+{
+    while (SharedModels.size() >= MAX_SHARED_MODELS && !SharedModelsLru.empty())
+    {
+        int oldestKey = SharedModelsLru.back();
+        SharedModelsLru.pop_back();
+        auto it = SharedModels.find(oldestKey);
+        if (it != SharedModels.end())
+        {
+            waifu2x_printf(stdout, "[SR_VULKAN] evict model %s, index:%d\n", it->second.model->mode_name.c_str(), oldestKey);
+            SharedModels.erase(it);
+        }
+    }
+}
+
+static void insert_shared_model(int modelKey, const std::shared_ptr<const SuperResolution>& model)
+{
+    auto existing = SharedModels.find(modelKey);
+    if (existing != SharedModels.end())
+    {
+        SharedModelsLru.erase(existing->second.lruIt);
+        SharedModels.erase(existing);
+    }
+    evict_shared_models_for_insert();
+    SharedModelsLru.push_front(modelKey);
+    SharedModelEntry entry;
+    entry.model = model;
+    entry.lruIt = SharedModelsLru.begin();
+    SharedModels[modelKey] = entry;
+}
+
+static void clear_shared_models()
+{
+    std::lock_guard<std::mutex> lock(g_load_model);
+    SharedModels.clear();
+    SharedModelsLru.clear();
+}
+
 
 static int GpuId;
 static int TotalJobsProc = 0;
@@ -161,7 +208,7 @@ void* waifu2x_encode(void* args)
     }
     return NULL;
 }
-void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, LoadThreadParams* ltp)
+void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, bool tta_mode, LoadThreadParams* ltp)
 {
     struct timespec start;
     timespec_get(&start, TIME_UTC);
@@ -175,11 +222,11 @@ void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, LoadThreadPa
     if (v.toH <= 0 || v.toW <= 0)
     {
         waifu2x_printf(stdout, "[SR_VULKAN] start encode thread: %d, imageId :%d, gpu:%s, format:%s, model:%s, noise:%d, scale:%d, to_scale:%.2f, tta:%d, tileSize:%d, to_tile:%d\n",
-            ltp->thread_id, v.callBack, name, v.save_format.c_str(), waifu2x->mode_name.c_str(), waifu2x->noise, waifu2x->scale, v.scale, waifu2x->tta_mode, waifu2x->tilesize, v.tileSize);
+            ltp->thread_id, v.callBack, name, v.save_format.c_str(), waifu2x->mode_name.c_str(), waifu2x->noise, waifu2x->scale, v.scale, tta_mode, waifu2x->tilesize, v.tileSize);
     }
     else {
         waifu2x_printf(stdout, "[SR_VULKAN] start encode thread: %d, imageId :%d, gpu:%s, format:%s, model:%s, noise:%d, scale:%d, to_size:%d_%d, tta:%d, tileSize:%d, to_tile:%d\n",
-            ltp->thread_id, v.callBack, name, v.save_format.c_str(), waifu2x->mode_name.c_str(), waifu2x->noise, waifu2x->scale, v.toW, v.toH, waifu2x->tta_mode, waifu2x->tilesize, v.tileSize);
+            ltp->thread_id, v.callBack, name, v.save_format.c_str(), waifu2x->mode_name.c_str(), waifu2x->noise, waifu2x->scale, v.toW, v.toH, tta_mode, waifu2x->tilesize, v.tileSize);
     }
     int scale_run_count = 1;
     int frame = 0;
@@ -224,7 +271,7 @@ void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, LoadThreadPa
             {
                 waifu2x_printf(stdout, "[SR_VULKAN] start encode thread:%d, imageId :%d, count:%d, frame:%d, h:%d->%d, w:%d->%d \n",
                     ltp->thread_id, v.callBack, i + 1, frame, inimage.h, outimage->h, inimage.w, outimage->w);
-                waifu2x->process(inimage, *outimage, v.tileSize);
+                waifu2x->process(inimage, *outimage, v.tileSize, tta_mode);
                 inimage.release();
             }
             else
@@ -232,7 +279,7 @@ void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, LoadThreadPa
                 ncnn::Mat tmpimage(inimage.w * waifu2x->scale, inimage.h * waifu2x->scale, (size_t)inimage.elemsize, (int)inimage.elemsize);
                 waifu2x_printf(stdout, "[SR_VULKAN] start encode thread:%d, imageId :%d, count:%d, frame:%d, h:%d->%d, w:%d->%d \n",
                     ltp->thread_id, v.callBack, i + 1, frame, inimage.h, tmpimage.h, inimage.w, tmpimage.w);
-                waifu2x->process(inimage, tmpimage, v.tileSize);
+                waifu2x->process(inimage, tmpimage, v.tileSize, tta_mode);
                 inimage.release();
                 inimage = tmpimage;
             }
@@ -249,8 +296,6 @@ void* waifu2x_process_data(Task &v, const SuperResolution* waifu2x, LoadThreadPa
 void* waifu2x_proc(void* args)
 {
     LoadThreadParams* ltp = (LoadThreadParams*)args;
-    init_waifu2x_model_size(ltp);
-    const SuperResolution* waifu2x;
     for (;;)
     {
         Task v;
@@ -260,8 +305,9 @@ void* waifu2x_proc(void* args)
             v.clear_all();
             break;
         }
-        int sts = waifu2x_check_init_model(v.modelIndex, ltp);
-        if (sts < 0)
+        std::shared_ptr<const SuperResolution> waifu2x;
+        int sts = waifu2x_check_init_model(v.modelIndex, ltp, waifu2x);
+        if (sts < 0 || !waifu2x)
         {
             v.err = waifu2x_get_error();
             v.isSuc = false;
@@ -269,26 +315,8 @@ void* waifu2x_proc(void* args)
             continue;
         }
 
-        if (v.modelIndex >= ltp->waifu2xList.size() + ltp->realCuganList.size() + ltp->realSrList.size())
-        {
-            waifu2x = ltp->realEsrganList[v.modelIndex - ltp->waifu2xList.size() - ltp->realCuganList.size() - ltp->realSrList.size()];
-            waifu2x_process_data(v, waifu2x, ltp);
-        }
-        else if (v.modelIndex >= ltp->waifu2xList.size() + ltp->realCuganList.size())
-        {
-            waifu2x = ltp->realSrList[v.modelIndex - ltp->waifu2xList.size() - ltp->realCuganList.size()];
-            waifu2x_process_data(v, waifu2x, ltp);
-        }
-        else if (v.modelIndex >= ltp->waifu2xList.size())
-        {
-            waifu2x = ltp->realCuganList[v.modelIndex - ltp->waifu2xList.size()];
-            waifu2x_process_data(v, waifu2x, ltp);
-        }
-        else
-        {
-            waifu2x = ltp->waifu2xList[v.modelIndex];
-            waifu2x_process_data(v, waifu2x, ltp);
-        }
+        bool tta = (v.modelIndex % 2 == 1);
+        waifu2x_process_data(v, waifu2x.get(), tta, ltp);
     }
     delete ltp;
     return NULL;
@@ -316,12 +344,14 @@ void* waifu2x_to_stop(void* args)
     }
     ProcThreads.clear();
 
+    clear_shared_models();
+
     waifu2x_clear();
     ncnn::destroy_gpu_instance();
     return 0;
 }
 
-int waifu2x_addModel(const Waifu2xChar* name, int scale2, int noise2, int tta_mode, int num_threads, int index, LoadThreadParams* ltp)
+int waifu2x_addModel(const Waifu2xChar* name, int scale2, int noise2, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
 
     Waifu2xChar parampath[1024];
@@ -465,6 +495,7 @@ int waifu2x_addModel(const Waifu2xChar* name, int scale2, int noise2, int tta_mo
     std::string modelfullpath(modelpath);
     const char* name2 = name;
 #endif
+    evict_shared_models_for_insert();
     Waifu2x* waifu = new Waifu2x(GpuId, tta_mode, num_threads, name2);
     waifu->load(paramfullpath, modelfullpath);
     waifu->noise = noise2;
@@ -477,11 +508,13 @@ int waifu2x_addModel(const Waifu2xChar* name, int scale2, int noise2, int tta_mo
 
     waifu->tilesize = tilesize;
     waifu->prepadding = prepadding;
-    ltp->waifu2xList[index] = waifu;
+    std::shared_ptr<const SuperResolution> sharedModel(waifu);
+    insert_shared_model(modelKey, sharedModel);
+    outModel = sharedModel;
     return 1;
 }
 
-int realcugan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode, int num_threads, int index, LoadThreadParams* ltp)
+int realcugan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
     Waifu2xChar parampath[1024];
     Waifu2xChar modelpath[1024];
@@ -561,6 +594,7 @@ int realcugan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mo
     std::string modelfullpath(modelpath);
     const char* name2 = name;
 #endif
+    evict_shared_models_for_insert();
     RealCUGAN* waifu = new RealCUGAN(GpuId, tta_mode, num_threads, name2);
     waifu->scale = scale;
     waifu->noise = noise;
@@ -617,11 +651,13 @@ int realcugan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mo
     waifu->tilesize = tilesize;
     waifu->prepadding = prepadding;
     waifu->syncgap = RealcuganSyncgap;
-    ltp->realCuganList[index] = waifu;
+    std::shared_ptr<const SuperResolution> sharedModel(waifu);
+    insert_shared_model(modelKey, sharedModel);
+    outModel = sharedModel;
     return 1;
 }
 
-int realsr_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode, int num_threads, int index, LoadThreadParams* ltp)
+int realsr_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
 
     Waifu2xChar parampath[1024];
@@ -703,6 +739,7 @@ int realsr_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode,
     std::string modelfullpath(modelpath);
     const char* name2 = name;
 #endif
+    evict_shared_models_for_insert();
     RealSR* waifu = new RealSR(GpuId, tta_mode, num_threads, name2);
     waifu->load(paramfullpath, modelfullpath);
     waifu->scale = scale;
@@ -726,11 +763,13 @@ int realsr_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode,
 
     waifu->tilesize = tilesize;
     waifu->prepadding = prepadding;
-    ltp->realSrList[index] = waifu;
+    std::shared_ptr<const SuperResolution> sharedModel(waifu);
+    insert_shared_model(modelKey, sharedModel);
+    outModel = sharedModel;
     return 1;
 }
 
-int realesrgan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode, int num_threads, int index, LoadThreadParams* ltp)
+int realesrgan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
 
     Waifu2xChar parampath[1024];
@@ -812,6 +851,7 @@ int realesrgan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_m
     std::string modelfullpath(modelpath);
     const char* name2 = name;
 #endif
+    evict_shared_models_for_insert();
     RealESRGAN* waifu = new RealESRGAN(GpuId, tta_mode, num_threads, name2);
     waifu->load(paramfullpath, modelfullpath);
     waifu->scale = scale;
@@ -835,7 +875,9 @@ int realesrgan_addModel(const Waifu2xChar* name, int scale, int noise, int tta_m
 
     waifu->tilesize = tilesize;
     waifu->prepadding = prepadding;
-    ltp->realEsrganList[index] = waifu;
+    std::shared_ptr<const SuperResolution> sharedModel(waifu);
+    insert_shared_model(modelKey, sharedModel);
+    outModel = sharedModel;
     return 1;
 }
 
@@ -954,6 +996,7 @@ int waifu2x_init_set(int gpuId2, int cpuNum)
 
     IsExitFlag = false;
     GpuId = gpuId2;
+    clear_shared_models();
 
     // waifu2x proc
     ProcThreads.resize(TotalJobsProc);
@@ -982,46 +1025,30 @@ int waifu2x_init_set(int gpuId2, int cpuNum)
     return 0;
 }
 
-void init_waifu2x_model_size(LoadThreadParams* ltp)
+int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
-
-    int len = sizeof(AllModel) / sizeof(AllModel[0]);
-    for (int j = 0; j < len; j++)
-    {
-        const std::string& name = AllModel[j];
-        if (name.find("WAIFU2X") != std::string::npos) {
-            ltp->waifu2xList.push_back(NULL);
-            ltp->waifu2xList.push_back(NULL);
-        }
-        else if (name.find("REALCUGAN") != std::string::npos) {
-            ltp->realCuganList.push_back(NULL);
-            ltp->realCuganList.push_back(NULL);
-        }
-        else if (name.find("REALSR") != std::string::npos) {
-            ltp->realSrList.push_back(NULL);
-            ltp->realSrList.push_back(NULL);
-        }
-        else if (name.find("REALESRGAN") != std::string::npos) {
-            ltp->realEsrganList.push_back(NULL);
-            ltp->realEsrganList.push_back(NULL);
-        }
-    }
-}
-
-int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp)
-{   
     std::lock_guard<std::mutex> lock(g_load_model);
-    if (initModel < 0 || initModel >= (int)ltp->get_max_size())
+    const int maxModelSize = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0])) * 2;
+    if (initModel < 0 || initModel >= maxModelSize)
     {
         waifu2x_set_error("invalid model index");
         return Waifu2xError::NotModel;
     }
+
+    int modelIndex = initModel / 2;
+    auto it = SharedModels.find(modelIndex);
+    if (it != SharedModels.end() && it->second.model)
+    {
+        SharedModelsLru.splice(SharedModelsLru.begin(), SharedModelsLru, it->second.lruIt);
+        outModel = it->second.model;
+        return 1;
+    }
+
     int scale = 1;
     int noise = -1;
     bool tta = (initModel % 2 == 1);
-    int modelIndex = initModel / 2;
-#if _WIN32
     const std::string& oldName = AllModel[modelIndex];
+#if _WIN32
     std::wstring name(oldName.begin(), oldName.end());
     if (name.find(L"UP2X") != std::wstring::npos)
     {
@@ -1051,8 +1078,7 @@ int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp)
         noise = 3;
     }
 #else
-    std::string name = AllModel[modelIndex];
-
+    const std::string& name = oldName;
 
     if (name.find("UP2X") != std::string::npos)
     {
@@ -1084,18 +1110,10 @@ int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp)
         noise = 3;
     }
 #endif
-    if (initModel >= ((int)ltp->waifu2xList.size() + (int)ltp->realCuganList.size()) + (int)ltp->realSrList.size())
+
+    if (oldName.find("REALESRGAN") != std::string::npos)
     {
-        initModel = initModel - (int)ltp->waifu2xList.size() - (int)ltp->realCuganList.size() - (int)ltp->realSrList.size();
-        if (ltp->realEsrganList[initModel])
-        {
-            return 1;
-        }
-#if _WIN32
         waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
-#else
-        waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, name.c_str(), modelIndex);
-#endif
         if (GpuId == -1)
         {
 #if _WIN32
@@ -1106,51 +1124,26 @@ int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp)
             waifu2x_set_error("RealESRGAN not support cpu model");
             return Waifu2xError::NotSupport;
         }
-        return realesrgan_addModel(name.c_str(), scale, noise, tta, NumThreads, initModel, ltp);
+        return realesrgan_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
     }
-    else if (initModel >= ((int)ltp->waifu2xList.size() + (int)ltp->realCuganList.size()))
+    else if (oldName.find("REALSR") != std::string::npos)
     {
-        initModel = initModel - (int)ltp->waifu2xList.size() - (int)ltp->realCuganList.size();
-        if (ltp->realSrList[initModel])
-        {
-            return 1;
-        }
-#if _WIN32
         waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
-#else
-        waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, name.c_str(), modelIndex);
-#endif
-        return realsr_addModel(name.c_str(), scale, noise, tta, NumThreads, initModel, ltp);
+        return realsr_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
     }
-    else if (initModel >= ((int)ltp->waifu2xList.size()))
+    else if (oldName.find("REALCUGAN") != std::string::npos)
     {
-        initModel = initModel - (int)ltp->waifu2xList.size();
-        if (ltp->realCuganList[initModel])
-        {
-            return 1;
-        }
-#if _WIN32
         waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
-#else
-        waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, name.c_str(), modelIndex);
-#endif
-        return realcugan_addModel(name.c_str(), scale, noise, tta, NumThreads, initModel, ltp);
+        return realcugan_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
     }
-    else {
-        if (ltp->waifu2xList[initModel])
-        {
-            return 1;
-        }
-#if _WIN32
+    else if (oldName.find("WAIFU2X") != std::string::npos)
+    {
         waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
-#else
-        waifu2x_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, name.c_str(), modelIndex);
-#endif
-        return waifu2x_addModel(name.c_str(), scale, noise, tta, NumThreads, initModel, ltp);
+        return waifu2x_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
     }
 
-
-    return 1;
+    waifu2x_set_error("invalid model index");
+    return Waifu2xError::NotModel;
 }
 
 

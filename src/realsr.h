@@ -23,9 +23,9 @@ public:
     int load(const std::string& parampath, const std::string& modelpath);
 #endif
 
-    int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const;
+    int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const;
 
-    int process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const;
+    int process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const;
 
 
 private:
@@ -33,6 +33,8 @@ private:
     ncnn::Net net;
     ncnn::Pipeline* realsr_preproc;
     ncnn::Pipeline* realsr_postproc;
+    ncnn::Pipeline* realsr_preproc_tta;
+    ncnn::Pipeline* realsr_postproc_tta;
     ncnn::Layer* bicubic_4x;
 };
 

@@ -68,10 +68,13 @@ RealCUGAN::RealCUGAN(int gpuid, bool _tta_mode, int num_threads, const char* nam
     realcugan_preproc = 0;
     realcugan_postproc = 0;
     realcugan_4x_postproc = 0;
+    realcugan_preproc_tta = 0;
+    realcugan_postproc_tta = 0;
+    realcugan_4x_postproc_tta = 0;
     bicubic_2x = 0;
     bicubic_3x = 0;
     bicubic_4x = 0;
-    tta_mode = _tta_mode;
+    (void)_tta_mode;
     mode_name = name;
 }
 
@@ -82,6 +85,9 @@ RealCUGAN::~RealCUGAN()
         delete realcugan_preproc;
         delete realcugan_postproc;
         delete realcugan_4x_postproc;
+        delete realcugan_preproc_tta;
+        delete realcugan_postproc_tta;
+        delete realcugan_4x_postproc_tta;
     }
     if (bicubic_2x != nullptr)
     {
@@ -161,13 +167,7 @@ int RealCUGAN::load(const std::string& parampath, const std::string& modelpath)
             static ncnn::Mutex lock;
             {
                 ncnn::MutexLockGuard guard(lock);
-                if (spirv.empty())
-                {
-                    if (tta_mode)
-                        compile_spirv_module(realcugan_preproc_tta_comp_data, sizeof(realcugan_preproc_tta_comp_data), net.opt, spirv);
-                    else
-                        compile_spirv_module(realcugan_preproc_comp_data, sizeof(realcugan_preproc_comp_data), net.opt, spirv);
-                }
+                compile_spirv_module(realcugan_preproc_comp_data, sizeof(realcugan_preproc_comp_data), net.opt, spirv);
             }
 
             realcugan_preproc = new ncnn::Pipeline(vkdev);
@@ -180,13 +180,20 @@ int RealCUGAN::load(const std::string& parampath, const std::string& modelpath)
             static ncnn::Mutex lock;
             {
                 ncnn::MutexLockGuard guard(lock);
-                if (spirv.empty())
-                {
-                    if (tta_mode)
-                        compile_spirv_module(realcugan_postproc_tta_comp_data, sizeof(realcugan_postproc_tta_comp_data), net.opt, spirv);
-                    else
-                        compile_spirv_module(realcugan_postproc_comp_data, sizeof(realcugan_postproc_comp_data), net.opt, spirv);
-                }
+                compile_spirv_module(realcugan_preproc_tta_comp_data, sizeof(realcugan_preproc_tta_comp_data), net.opt, spirv);
+            }
+
+            realcugan_preproc_tta = new ncnn::Pipeline(vkdev);
+            realcugan_preproc_tta->set_optimal_local_size_xyz(8, 8, 3);
+            realcugan_preproc_tta->create(spirv.data(), spirv.size() * 4, specializations);
+        }
+
+        {
+            std::vector<uint32_t> spirv;
+            static ncnn::Mutex lock;
+            {
+                ncnn::MutexLockGuard guard(lock);
+                compile_spirv_module(realcugan_postproc_comp_data, sizeof(realcugan_postproc_comp_data), net.opt, spirv);
             }
 
             realcugan_postproc = new ncnn::Pipeline(vkdev);
@@ -199,18 +206,38 @@ int RealCUGAN::load(const std::string& parampath, const std::string& modelpath)
             static ncnn::Mutex lock;
             {
                 ncnn::MutexLockGuard guard(lock);
-                if (spirv.empty())
-                {
-                    if (tta_mode)
-                        compile_spirv_module(realcugan_4x_postproc_tta_comp_data, sizeof(realcugan_4x_postproc_tta_comp_data), net.opt, spirv);
-                    else
-                        compile_spirv_module(realcugan_4x_postproc_comp_data, sizeof(realcugan_4x_postproc_comp_data), net.opt, spirv);
-                }
+                compile_spirv_module(realcugan_postproc_tta_comp_data, sizeof(realcugan_postproc_tta_comp_data), net.opt, spirv);
+            }
+
+            realcugan_postproc_tta = new ncnn::Pipeline(vkdev);
+            realcugan_postproc_tta->set_optimal_local_size_xyz(8, 8, 3);
+            realcugan_postproc_tta->create(spirv.data(), spirv.size() * 4, specializations);
+        }
+
+        {
+            std::vector<uint32_t> spirv;
+            static ncnn::Mutex lock;
+            {
+                ncnn::MutexLockGuard guard(lock);
+                compile_spirv_module(realcugan_4x_postproc_comp_data, sizeof(realcugan_4x_postproc_comp_data), net.opt, spirv);
             }
 
             realcugan_4x_postproc = new ncnn::Pipeline(vkdev);
             realcugan_4x_postproc->set_optimal_local_size_xyz(8, 8, 3);
             realcugan_4x_postproc->create(spirv.data(), spirv.size() * 4, specializations);
+        }
+
+        {
+            std::vector<uint32_t> spirv;
+            static ncnn::Mutex lock;
+            {
+                ncnn::MutexLockGuard guard(lock);
+                compile_spirv_module(realcugan_4x_postproc_tta_comp_data, sizeof(realcugan_4x_postproc_tta_comp_data), net.opt, spirv);
+            }
+
+            realcugan_4x_postproc_tta = new ncnn::Pipeline(vkdev);
+            realcugan_4x_postproc_tta->set_optimal_local_size_xyz(8, 8, 3);
+            realcugan_4x_postproc_tta->create(spirv.data(), spirv.size() * 4, specializations);
         }
     }
 
@@ -266,7 +293,7 @@ int RealCUGAN::load(const std::string& parampath, const std::string& modelpath)
     return 0;
 }
 
-int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const
+int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize, bool tta_mode) const
 {
     const int effective_tilesize = (tileSize > 0) ? tileSize : tilesize;
     bool syncgap_needed = effective_tilesize < std::max(inimage.w, inimage.h);
@@ -277,14 +304,14 @@ int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSi
         if (syncgap_needed && syncgap)
         {
             if (syncgap == 1)
-                return process_cpu_se(inimage, outimage, effective_tilesize);
+                return process_cpu_se(inimage, outimage, effective_tilesize, tta_mode);
             if (syncgap == 2)
-                return process_cpu_se_rough(inimage, outimage, effective_tilesize);
+                return process_cpu_se_rough(inimage, outimage, effective_tilesize, tta_mode);
             if (syncgap == 3)
-                return process_cpu_se_very_rough(inimage, outimage, effective_tilesize);
+                return process_cpu_se_very_rough(inimage, outimage, effective_tilesize, tta_mode);
         }
         else
-            return process_cpu(inimage, outimage, effective_tilesize);
+            return process_cpu(inimage, outimage, effective_tilesize, tta_mode);
     }
 
     if (noise == -1 && scale == 1)
@@ -296,11 +323,11 @@ int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSi
     if (syncgap_needed && syncgap)
     {
         if (syncgap == 1)
-            return process_se(inimage, outimage, effective_tilesize);
+            return process_se(inimage, outimage, effective_tilesize, tta_mode);
         if (syncgap == 2)
-            return process_se_rough(inimage, outimage, effective_tilesize);
+            return process_se_rough(inimage, outimage, effective_tilesize, tta_mode);
         if (syncgap == 3)
-            return process_se_very_rough(inimage, outimage, effective_tilesize);
+            return process_se_very_rough(inimage, outimage, effective_tilesize, tta_mode);
     }
 
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
@@ -467,7 +494,7 @@ int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSi
                     dispatcher.h = in_tile_gpu[0].h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realcugan_preproc_tta, bindings, constants, dispatcher);
                 }
 
                 // realcugan
@@ -548,7 +575,7 @@ int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSi
                     dispatcher.h = out_gpu.h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realcugan_4x_postproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realcugan_4x_postproc_tta, bindings, constants, dispatcher);
                 }
                 else
                 {
@@ -582,7 +609,7 @@ int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSi
                     dispatcher.h = out_gpu.h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realcugan_postproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realcugan_postproc_tta, bindings, constants, dispatcher);
                 }
             }
             else
@@ -783,7 +810,7 @@ int RealCUGAN::process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSi
     return 0;
 }
 
-int RealCUGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const
+int RealCUGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize, bool tta_mode) const
 {
     if (noise == -1 && scale == 1)
     {
@@ -1250,7 +1277,7 @@ int RealCUGAN::process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int ti
     return 0;
 }
 
-int RealCUGAN::process_se(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const
+int RealCUGAN::process_se(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize, bool tta_mode) const
 {
     ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
     ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
@@ -1264,34 +1291,34 @@ int RealCUGAN::process_se(const ncnn::Mat& inimage, ncnn::Mat& outimage, int til
 
     std::vector<std::string> in0 = {};
     std::vector<std::string> out0 = {"gap0"};
-    process_se_stage0(inimage, in0, out0, opt, cache, tileSize);
+    process_se_stage0(inimage, in0, out0, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap0 = {"gap0"};
-    process_se_sync_gap(inimage, gap0, opt, cache, tileSize);
+    process_se_sync_gap(inimage, gap0, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> in1 = {"gap0"};
     std::vector<std::string> out1 = {"gap1"};
-    process_se_stage0(inimage, in1, out1, opt, cache, tileSize);
+    process_se_stage0(inimage, in1, out1, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap1 = {"gap1"};
-    process_se_sync_gap(inimage, gap1, opt, cache, tileSize);
+    process_se_sync_gap(inimage, gap1, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> in2 = {"gap0", "gap1"};
     std::vector<std::string> out2 = {"gap2"};
-    process_se_stage0(inimage, in2, out2, opt, cache, tileSize);
+    process_se_stage0(inimage, in2, out2, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap2 = {"gap2"};
-    process_se_sync_gap(inimage, gap2, opt, cache, tileSize);
+    process_se_sync_gap(inimage, gap2, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> in3 = {"gap0", "gap1", "gap2"};
     std::vector<std::string> out3 = {"gap3"};
-    process_se_stage0(inimage, in3, out3, opt, cache, tileSize);
+    process_se_stage0(inimage, in3, out3, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap3 = {"gap3"};
-    process_se_sync_gap(inimage, gap3, opt, cache, tileSize);
+    process_se_sync_gap(inimage, gap3, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> in4 = {"gap0", "gap1", "gap2", "gap3"};
-    process_se_stage2(inimage, in4, outimage, opt, cache, tileSize);
+    process_se_stage2(inimage, in4, outimage, opt, cache, tileSize, tta_mode);
 
     cache.clear();
 
@@ -1301,7 +1328,7 @@ int RealCUGAN::process_se(const ncnn::Mat& inimage, ncnn::Mat& outimage, int til
     return 0;
 }
 
-int RealCUGAN::process_se_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const
+int RealCUGAN::process_se_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize, bool tta_mode) const
 {
     ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
     ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
@@ -1315,13 +1342,13 @@ int RealCUGAN::process_se_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, i
 
     std::vector<std::string> in0 = {};
     std::vector<std::string> out0 = {"gap0", "gap1", "gap2", "gap3"};
-    process_se_stage0(inimage, in0, out0, opt, cache, tileSize);
+    process_se_stage0(inimage, in0, out0, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap0 = {"gap0", "gap1", "gap2", "gap3"};
-    process_se_sync_gap(inimage, gap0, opt, cache, tileSize);
+    process_se_sync_gap(inimage, gap0, opt, cache, tileSize, tta_mode);
 
     std::vector<std::string> in4 = {"gap0", "gap1", "gap2", "gap3"};
-    process_se_stage2(inimage, in4, outimage, opt, cache, tileSize);
+    process_se_stage2(inimage, in4, outimage, opt, cache, tileSize, tta_mode);
 
     cache.clear();
 
@@ -1331,7 +1358,7 @@ int RealCUGAN::process_se_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, i
     return 0;
 }
 
-int RealCUGAN::process_se_very_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const
+int RealCUGAN::process_se_very_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize, bool tta_mode) const
 {
     ncnn::VkAllocator* blob_vkallocator = vkdev->acquire_blob_allocator();
     ncnn::VkAllocator* staging_vkallocator = vkdev->acquire_staging_allocator();
@@ -1345,13 +1372,13 @@ int RealCUGAN::process_se_very_rough(const ncnn::Mat& inimage, ncnn::Mat& outima
 
     std::vector<std::string> in0 = {};
     std::vector<std::string> out0 = {"gap0", "gap1", "gap2", "gap3"};
-    process_se_very_rough_stage0(inimage, in0, out0, opt, cache);
+    process_se_very_rough_stage0(inimage, in0, out0, opt, cache, tta_mode);
 
     std::vector<std::string> gap0 = {"gap0", "gap1", "gap2", "gap3"};
-    process_se_very_rough_sync_gap(inimage, gap0, opt, cache);
+    process_se_very_rough_sync_gap(inimage, gap0, opt, cache, tta_mode);
 
     std::vector<std::string> in4 = {"gap0", "gap1", "gap2", "gap3"};
-    process_se_stage2(inimage, in4, outimage, opt, cache, tileSize);
+    process_se_stage2(inimage, in4, outimage, opt, cache, tileSize, tta_mode);
 
     cache.clear();
 
@@ -1361,85 +1388,85 @@ int RealCUGAN::process_se_very_rough(const ncnn::Mat& inimage, ncnn::Mat& outima
     return 0;
 }
 
-int RealCUGAN::process_cpu_se(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const
+int RealCUGAN::process_cpu_se(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize, bool tta_mode) const
 {
     FeatureCache cache;
 
     std::vector<std::string> in0 = {};
     std::vector<std::string> out0 = {"gap0"};
-    process_cpu_se_stage0(inimage, in0, out0, cache, tileSize);
+    process_cpu_se_stage0(inimage, in0, out0, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap0 = {"gap0"};
-    process_cpu_se_sync_gap(inimage, gap0, cache, tileSize);
+    process_cpu_se_sync_gap(inimage, gap0, cache, tileSize, tta_mode);
 
     std::vector<std::string> in1 = {"gap0"};
     std::vector<std::string> out1 = {"gap1"};
-    process_cpu_se_stage0(inimage, in1, out1, cache, tileSize);
+    process_cpu_se_stage0(inimage, in1, out1, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap1 = {"gap1"};
-    process_cpu_se_sync_gap(inimage, gap1, cache, tileSize);
+    process_cpu_se_sync_gap(inimage, gap1, cache, tileSize, tta_mode);
 
     std::vector<std::string> in2 = {"gap0", "gap1"};
     std::vector<std::string> out2 = {"gap2"};
-    process_cpu_se_stage0(inimage, in2, out2, cache, tileSize);
+    process_cpu_se_stage0(inimage, in2, out2, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap2 = {"gap2"};
-    process_cpu_se_sync_gap(inimage, gap2, cache, tileSize);
+    process_cpu_se_sync_gap(inimage, gap2, cache, tileSize, tta_mode);
 
     std::vector<std::string> in3 = {"gap0", "gap1", "gap2"};
     std::vector<std::string> out3 = {"gap3"};
-    process_cpu_se_stage0(inimage, in3, out3, cache, tileSize);
+    process_cpu_se_stage0(inimage, in3, out3, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap3 = {"gap3"};
-    process_cpu_se_sync_gap(inimage, gap3, cache, tileSize);
+    process_cpu_se_sync_gap(inimage, gap3, cache, tileSize, tta_mode);
 
     std::vector<std::string> in4 = {"gap0", "gap1", "gap2", "gap3"};
-    process_cpu_se_stage2(inimage, in4, outimage, cache, tileSize);
+    process_cpu_se_stage2(inimage, in4, outimage, cache, tileSize, tta_mode);
 
     cache.clear();
 
     return 0;
 }
 
-int RealCUGAN::process_cpu_se_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const
+int RealCUGAN::process_cpu_se_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize, bool tta_mode) const
 {
     FeatureCache cache;
 
     std::vector<std::string> in0 = {};
     std::vector<std::string> out0 = {"gap0", "gap1", "gap2", "gap3"};
-    process_cpu_se_stage0(inimage, in0, out0, cache, tileSize);
+    process_cpu_se_stage0(inimage, in0, out0, cache, tileSize, tta_mode);
 
     std::vector<std::string> gap0 = {"gap0", "gap1", "gap2", "gap3"};
-    process_cpu_se_sync_gap(inimage, gap0, cache, tileSize);
+    process_cpu_se_sync_gap(inimage, gap0, cache, tileSize, tta_mode);
 
     std::vector<std::string> in4 = {"gap0", "gap1", "gap2", "gap3"};
-    process_cpu_se_stage2(inimage, in4, outimage, cache, tileSize);
+    process_cpu_se_stage2(inimage, in4, outimage, cache, tileSize, tta_mode);
 
     cache.clear();
 
     return 0;
 }
 
-int RealCUGAN::process_cpu_se_very_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize) const
+int RealCUGAN::process_cpu_se_very_rough(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize, bool tta_mode) const
 {
     FeatureCache cache;
 
     std::vector<std::string> in0 = {};
     std::vector<std::string> out0 = {"gap0", "gap1", "gap2", "gap3"};
-    process_cpu_se_very_rough_stage0(inimage, in0, out0, cache);
+    process_cpu_se_very_rough_stage0(inimage, in0, out0, cache, tta_mode);
 
     std::vector<std::string> gap0 = {"gap0", "gap1", "gap2", "gap3"};
-    process_cpu_se_very_rough_sync_gap(inimage, gap0, cache);
+    process_cpu_se_very_rough_sync_gap(inimage, gap0, cache, tta_mode);
 
     std::vector<std::string> in4 = {"gap0", "gap1", "gap2", "gap3"};
-    process_cpu_se_stage2(inimage, in4, outimage, cache, tileSize);
+    process_cpu_se_stage2(inimage, in4, outimage, cache, tileSize, tta_mode);
 
     cache.clear();
 
     return 0;
 }
 
-int RealCUGAN::process_se_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, const ncnn::Option& opt, FeatureCache& cache, int tileSize) const
+int RealCUGAN::process_se_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, const ncnn::Option& opt, FeatureCache& cache, int tileSize, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -1598,7 +1625,7 @@ int RealCUGAN::process_se_stage0(const ncnn::Mat& inimage, const std::vector<std
                     dispatcher.h = in_tile_gpu[0].h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realcugan_preproc_tta, bindings, constants, dispatcher);
                 }
 
                 // realcugan
@@ -1722,7 +1749,7 @@ int RealCUGAN::process_se_stage0(const ncnn::Mat& inimage, const std::vector<std
     return 0;
 }
 
-int RealCUGAN::process_se_stage2(const ncnn::Mat& inimage, const std::vector<std::string>& names, ncnn::Mat& outimage, const ncnn::Option& opt, FeatureCache& cache, int tileSize) const
+int RealCUGAN::process_se_stage2(const ncnn::Mat& inimage, const std::vector<std::string>& names, ncnn::Mat& outimage, const ncnn::Option& opt, FeatureCache& cache, int tileSize, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -1881,7 +1908,7 @@ int RealCUGAN::process_se_stage2(const ncnn::Mat& inimage, const std::vector<std
                     dispatcher.h = in_tile_gpu[0].h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realcugan_preproc_tta, bindings, constants, dispatcher);
                 }
 
                 // realcugan
@@ -1970,7 +1997,7 @@ int RealCUGAN::process_se_stage2(const ncnn::Mat& inimage, const std::vector<std
                     dispatcher.h = out_gpu.h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realcugan_4x_postproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realcugan_4x_postproc_tta, bindings, constants, dispatcher);
                 }
                 else
                 {
@@ -2004,7 +2031,7 @@ int RealCUGAN::process_se_stage2(const ncnn::Mat& inimage, const std::vector<std
                     dispatcher.h = out_gpu.h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realcugan_postproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realcugan_postproc_tta, bindings, constants, dispatcher);
                 }
             }
             else
@@ -2210,7 +2237,7 @@ int RealCUGAN::process_se_stage2(const ncnn::Mat& inimage, const std::vector<std
     return 0;
 }
 
-int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, const ncnn::Option& opt, FeatureCache& cache, int tileSize) const
+int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, const ncnn::Option& opt, FeatureCache& cache, int tileSize, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -2353,7 +2380,7 @@ int RealCUGAN::process_se_sync_gap(const ncnn::Mat& inimage, const std::vector<s
     return 0;
 }
 
-int RealCUGAN::process_se_very_rough_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, const ncnn::Option& opt, FeatureCache& cache) const
+int RealCUGAN::process_se_very_rough_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, const ncnn::Option& opt, FeatureCache& cache, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -2511,7 +2538,7 @@ int RealCUGAN::process_se_very_rough_stage0(const ncnn::Mat& inimage, const std:
                     dispatcher.h = in_tile_gpu[0].h;
                     dispatcher.c = channels;
 
-                    cmd.record_pipeline(realcugan_preproc, bindings, constants, dispatcher);
+                    cmd.record_pipeline(realcugan_preproc_tta, bindings, constants, dispatcher);
                 }
 
                 // realcugan
@@ -2635,7 +2662,7 @@ int RealCUGAN::process_se_very_rough_stage0(const ncnn::Mat& inimage, const std:
     return 0;
 }
 
-int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, const ncnn::Option& opt, FeatureCache& cache) const
+int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, const ncnn::Option& opt, FeatureCache& cache, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -2793,7 +2820,7 @@ int RealCUGAN::process_se_very_rough_sync_gap(const ncnn::Mat& inimage, const st
     return 0;
 }
 
-int RealCUGAN::process_cpu_se_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, FeatureCache& cache, int tileSize) const
+int RealCUGAN::process_cpu_se_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, FeatureCache& cache, int tileSize, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -3045,7 +3072,7 @@ int RealCUGAN::process_cpu_se_stage0(const ncnn::Mat& inimage, const std::vector
     return 0;
 }
 
-int RealCUGAN::process_cpu_se_stage2(const ncnn::Mat& inimage, const std::vector<std::string>& names, ncnn::Mat& outimage, FeatureCache& cache, int tileSize) const
+int RealCUGAN::process_cpu_se_stage2(const ncnn::Mat& inimage, const std::vector<std::string>& names, ncnn::Mat& outimage, FeatureCache& cache, int tileSize, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -3522,7 +3549,7 @@ int RealCUGAN::process_cpu_se_stage2(const ncnn::Mat& inimage, const std::vector
     return 0;
 }
 
-int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, FeatureCache& cache, int tileSize) const
+int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, FeatureCache& cache, int tileSize, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -3628,7 +3655,7 @@ int RealCUGAN::process_cpu_se_sync_gap(const ncnn::Mat& inimage, const std::vect
     return 0;
 }
 
-int RealCUGAN::process_cpu_se_very_rough_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, FeatureCache& cache) const
+int RealCUGAN::process_cpu_se_very_rough_stage0(const ncnn::Mat& inimage, const std::vector<std::string>& names, const std::vector<std::string>& outnames, FeatureCache& cache, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;
@@ -3879,7 +3906,7 @@ int RealCUGAN::process_cpu_se_very_rough_stage0(const ncnn::Mat& inimage, const 
     return 0;
 }
 
-int RealCUGAN::process_cpu_se_very_rough_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, FeatureCache& cache) const
+int RealCUGAN::process_cpu_se_very_rough_sync_gap(const ncnn::Mat& inimage, const std::vector<std::string>& names, FeatureCache& cache, bool tta_mode) const
 {
     const unsigned char* pixeldata = (const unsigned char*)inimage.data;
     const int w = inimage.w;

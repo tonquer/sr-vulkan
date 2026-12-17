@@ -13,3 +13,4 @@ sr_vulkan.egg-info/
 /build2
 hs_err_pid25084.log
 build_win2/
+models/

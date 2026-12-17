@@ -1,6 +1,9 @@
 #ifndef WAIFU2X_MAIN_H
 #define WAIFU2X_MAIN_H
 #include <stdio.h>
+#include <list>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <algorithm>
 #include <queue>
@@ -247,36 +250,11 @@ private:
 class LoadThreadParams
 {
 public:
-    int thread_id;
-    std::vector<Waifu2x*> waifu2xList;
-    std::vector<RealCUGAN*> realCuganList;
-    std::vector<RealSR*> realSrList;
-    std::vector<RealESRGAN*> realEsrganList;
-    
+    int thread_id = 0;
+
     LoadThreadParams() {
 
     }
-
-    ~LoadThreadParams() {
-        for (size_t i = 0; i < waifu2xList.size(); i++)
-            delete waifu2xList[i];
-        for (size_t i = 0; i < realCuganList.size(); i++)
-            delete realCuganList[i];
-        for (size_t i = 0; i < realSrList.size(); i++)
-            delete realSrList[i];
-        for (size_t i = 0; i < realEsrganList.size(); i++)
-            delete realEsrganList[i];
-        waifu2xList.clear();
-        realCuganList.clear();
-        realSrList.clear();
-        realEsrganList.clear();
-    }
-
-    int get_max_size()
-    {
-        return waifu2xList.size() + realCuganList.size() + realSrList.size() + realEsrganList.size();
-    }
-
 };
 
 int waifu2x_addData(const unsigned char* data, unsigned int size, int callBack, int modelIndex, const char* format, unsigned long toW, unsigned long toH, float scale, int);
@@ -301,8 +279,7 @@ int waifu2x_remove(std::set<int>&);
 void waifu2x_set_error(const char* err);
 std::string waifu2x_get_error();
 void signal_handler(int signum);
-int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp);
-void init_waifu2x_model_size(LoadThreadParams* ltp);
+int waifu2x_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel);
 
 static std::mutex g_mutex;
 static std::mutex g_load_model;
@@ -310,10 +287,6 @@ static std::mutex g_load_model;
 static std::string ErrMsg;
 static std::vector<ncnn::Thread*> ProcThreads;
 static std::vector<ncnn::Thread*> OtherThreads;
-//static std::vector<Waifu2x*> Waifu2xList;
-//static std::vector<RealCUGAN*> RealCuganList;
-//static std::vector<RealSR*> RealSrList;
-//static std::vector<RealESRGAN*> RealEsrganList;
 
 class WriteData
 {
