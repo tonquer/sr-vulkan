@@ -107,11 +107,61 @@ RealCUGAN::~RealCUGAN()
     }
 }
 
-#if _WIN32
-int RealCUGAN::load(const std::wstring& parampath, const std::wstring& modelpath)
-#else
-int RealCUGAN::load(const std::string& parampath, const std::string& modelpath)
-#endif
+int RealCUGAN::default_prepadding() const
+{
+    if (scale == 2)
+        return 18;
+    if (scale == 3)
+        return 14;
+    if (scale == 4)
+        return 19;
+    return 18;
+}
+
+int RealCUGAN::default_tilesize(int gpuid, uint32_t heap_budget) const
+{
+    if (gpuid == -1)
+        return 400;
+    if (scale == 2)
+    {
+        if (heap_budget > 1300)
+            return 400;
+        if (heap_budget > 800)
+            return 300;
+        if (heap_budget > 400)
+            return 200;
+        if (heap_budget > 200)
+            return 100;
+        return 32;
+    }
+    if (scale == 3)
+    {
+        if (heap_budget > 3300)
+            return 400;
+        if (heap_budget > 1900)
+            return 300;
+        if (heap_budget > 950)
+            return 200;
+        if (heap_budget > 320)
+            return 100;
+        return 32;
+    }
+    if (scale == 4)
+    {
+        if (heap_budget > 1690)
+            return 400;
+        if (heap_budget > 980)
+            return 300;
+        if (heap_budget > 530)
+            return 200;
+        if (heap_budget > 240)
+            return 100;
+        return 32;
+    }
+    return 400;
+}
+
+int RealCUGAN::load(const SrPath& parampath, const SrPath& modelpath)
 {
     net.opt.use_vulkan_compute = vkdev ? true : false;
     net.opt.use_fp16_packed = true;
@@ -130,26 +180,34 @@ int RealCUGAN::load(const std::string& parampath, const std::string& modelpath)
         if (!fp)
         {
             fwprintf(stderr, L"_wfopen %ls failed\n", parampath.c_str());
+            return -1;
         }
 
-        net.load_param(fp);
-
+        int ret = net.load_param(fp);
         fclose(fp);
+        if (ret != 0)
+            return ret;
     }
     {
         FILE* fp = _wfopen(modelpath.c_str(), L"rb");
         if (!fp)
         {
             fwprintf(stderr, L"_wfopen %ls failed\n", modelpath.c_str());
+            return -1;
         }
 
-        net.load_model(fp);
-
+        int ret = net.load_model(fp);
         fclose(fp);
+        if (ret != 0)
+            return ret;
     }
 #else
-    net.load_param(parampath.c_str());
-    net.load_model(modelpath.c_str());
+    int ret = net.load_param(parampath.c_str());
+    if (ret != 0)
+        return ret;
+    ret = net.load_model(modelpath.c_str());
+    if (ret != 0)
+        return ret;
 #endif
 
     // initialize preprocess and postprocess pipeline

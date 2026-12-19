@@ -11,15 +11,14 @@ public:
     Waifu2x(int gpuid, bool tta_mode = false, int num_threads = 1, const char* name=NULL);
     ~Waifu2x();
 
-#if _WIN32
-    int load(const std::wstring& parampath, const std::wstring& modelpath);
-#else
-    int load(const std::string& parampath, const std::string& modelpath);
-#endif
+    int load(const SrPath& parampath, const SrPath& modelpath) override;
 
-    int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const;
+    int process(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const override;
 
     int process_cpu(const ncnn::Mat& inimage, ncnn::Mat& outimage, int tileSize = 0, bool tta_mode = false) const;
+
+    int default_prepadding() const override;
+    int default_tilesize(int gpuid, uint32_t heap_budget) const override;
 
 private:
     ncnn::VulkanDevice* vkdev;

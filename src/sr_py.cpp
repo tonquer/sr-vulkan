@@ -177,20 +177,75 @@ sr_py_get_model_name(PyObject* self, PyObject* args)
 }
 
 static PyObject*
+sr_py_get_model_list(PyObject* self, PyObject* args)
+{
+    (void)self;
+    (void)args;
+    std::vector<SrModelInfo> models = sr_get_model_list();
+    PyObject* pyList = PyList_New(static_cast<Py_ssize_t>(models.size()));
+    if (!pyList)
+        return NULL;
+    for (size_t i = 0; i < models.size(); ++i)
+    {
+        const SrModelInfo& m = models[i];
+        PyObject* dict = Py_BuildValue(
+            "{s:i,s:i,s:s,s:s,s:s,s:s,s:i,s:i,s:i,s:O}",
+            "index", m.index,
+            "ttaIndex", m.index + 1,
+            "name", m.name.c_str(),
+            "modelDir", m.modelDir.c_str(),
+            "fileName", m.fileName.c_str(),
+            "engine", sr_engine_to_string(m.engine),
+            "scale", m.scale,
+            "noise", m.noise,
+            "prepadding", m.prepadding,
+            "isBuiltin", m.isBuiltin ? Py_True : Py_False
+        );
+        if (!dict)
+        {
+            Py_DECREF(pyList);
+            return NULL;
+        }
+        PyList_SET_ITEM(pyList, static_cast<Py_ssize_t>(i), dict);
+    }
+    return pyList;
+}
+
+static PyObject*
 sr_py_register_model(PyObject* self, PyObject* args, PyObject* kwargs)
 {
     const char* modelName = NULL;
     const char* modelDir = NULL;
     int scale = 4;
-    int prepadding = 10;
-    char* kwarg_names[] = { (char*)"modelName", (char*)"modelDir", (char*)"scale", (char*)"prepadding", NULL };
-    if (!PyArg_ParseTupleAndKeywords(args, kwargs, "ssi|i", kwarg_names, &modelName, &modelDir, &scale, &prepadding))
+    int prepadding = -1;
+    const char* engineStr = "realesrgan";
+    int noise = -1;
+    const char* fileName = NULL;
+    char* kwarg_names[] = {
+        (char*)"modelName",
+        (char*)"modelDir",
+        (char*)"scale",
+        (char*)"prepadding",
+        (char*)"engine",
+        (char*)"noise",
+        (char*)"fileName",
+        NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "ssi|iziz", kwarg_names,
+            &modelName, &modelDir, &scale, &prepadding, &engineStr, &noise, &fileName))
     {
         PyErr_Clear();
         sr_set_error("invalid params");
         return PyLong_FromLong(-1);
     }
-    int modelIndex = sr_register_model(modelName, modelDir, scale, prepadding);
+    SrEngine engine = SrEngine::RealESRGAN;
+    if (!sr_parse_engine(engineStr, engine))
+    {
+        sr_set_error("invalid engine, must be waifu2x, realcugan, realsr, or realesrgan");
+        return PyLong_FromLong(-1);
+    }
+    int modelIndex = sr_register_model(modelName, modelDir, scale, prepadding, engine, noise, fileName, false);
     return PyLong_FromLong(modelIndex);
 }
 

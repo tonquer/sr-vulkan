@@ -39,15 +39,32 @@ RealSR::~RealSR()
         delete realsr_postproc_tta;
     }
 
-    bicubic_4x->destroy_pipeline(net.opt);
-    delete bicubic_4x;
+    if (bicubic_4x)
+    {
+        bicubic_4x->destroy_pipeline(net.opt);
+        delete bicubic_4x;
+    }
 }
 
-#if _WIN32
-int RealSR::load(const std::wstring& parampath, const std::wstring& modelpath)
-#else
-int RealSR::load(const std::string& parampath, const std::string& modelpath)
-#endif
+int RealSR::default_prepadding() const
+{
+    return 10;
+}
+
+int RealSR::default_tilesize(int gpuid, uint32_t heap_budget) const
+{
+    if (gpuid == -1)
+        return 200;
+    if (heap_budget > 1900)
+        return 200;
+    if (heap_budget > 550)
+        return 100;
+    if (heap_budget > 190)
+        return 64;
+    return 32;
+}
+
+int RealSR::load(const SrPath& parampath, const SrPath& modelpath)
 {
     net.opt.use_vulkan_compute = vkdev ? true : false;
     net.opt.use_fp16_packed = true;
@@ -66,26 +83,34 @@ int RealSR::load(const std::string& parampath, const std::string& modelpath)
         if (!fp)
         {
             fwprintf(stderr, L"_wfopen %ls failed\n", parampath.c_str());
+            return -1;
         }
 
-        net.load_param(fp);
-
+        int ret = net.load_param(fp);
         fclose(fp);
+        if (ret != 0)
+            return ret;
     }
     {
         FILE* fp = _wfopen(modelpath.c_str(), L"rb");
         if (!fp)
         {
             fwprintf(stderr, L"_wfopen %ls failed\n", modelpath.c_str());
+            return -1;
         }
 
-        net.load_model(fp);
-
+        int ret = net.load_model(fp);
         fclose(fp);
+        if (ret != 0)
+            return ret;
     }
 #else
-    net.load_param(parampath.c_str());
-    net.load_model(modelpath.c_str());
+    int ret = net.load_param(parampath.c_str());
+    if (ret != 0)
+        return ret;
+    ret = net.load_model(modelpath.c_str());
+    if (ret != 0)
+        return ret;
 #endif
 
     // initialize preprocess and postprocess pipeline

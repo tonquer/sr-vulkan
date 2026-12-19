@@ -15,6 +15,9 @@ static PyObject*
 sr_py_get_model_name(PyObject* self, PyObject* args);
 
 static PyObject*
+sr_py_get_model_list(PyObject* self, PyObject* args);
+
+static PyObject*
 sr_py_register_model(PyObject* self, PyObject* args, PyObject* kwargs);
 
 static PyObject*
@@ -261,38 +264,49 @@ static PyMethodDef SrMethods[] = {
      "Args:\n"
      "    modelIndex: Model index (supports both normal and TTA indices).\n"
      "Returns:\n"
-     "    Model name string on success, or None if modelIndex is invalid (check getLastError()).\n"},
+     "    Model name string on success (with '_TTA' suffix for TTA indices), or None if modelIndex is invalid (check getLastError()).\n"},
+    {"getModelList", sr_py_get_model_list, METH_NOARGS,
+     "getModelList() -> list[dict]\n\n"
+     "Return metadata dicts for all registered models (built-in and custom).\n"
+     "Each dict contains: 'index', 'ttaIndex', 'name', 'modelDir', 'fileName',\n"
+     "'engine', 'scale', 'noise', 'prepadding', 'isBuiltin'.\n"},
     {"registerModel", (PyCFunction)sr_py_register_model, METH_VARARGS | METH_KEYWORDS,
-     "registerModel(modelName, modelDir, scale, prepadding=10) -> int\n\n"
-     "Register a custom RealESRGAN-compatible ncnn model (<modelName>.param and <modelName>.bin).\n"
-     "Re-registering the same (modelName, modelDir) updates scale/prepadding and returns the existing index.\n"
+     "registerModel(modelName, modelDir, scale, prepadding=-1, engine='realesrgan', noise=-1, fileName='') -> int\n\n"
+     "Register a super-resolution ncnn model (<fileName>.param and <fileName>.bin).\n"
+     "Re-registering the same (modelName, modelDir) updates metadata and returns the existing index.\n"
      "Args:\n"
-     "    modelName: Model filename without .param/.bin extension.\n"
+     "    modelName: Logical model name for registration and getModelName().\n"
      "    modelDir: Directory containing the model files (absolute path, subdirectory under\n"
      "        model path set by setModelPath()/default path, or '' for the base model directory).\n"
      "    scale: Native upscale ratio (1, 2, 3, or 4).\n"
-     "    prepadding: Optional border prepadding in pixels (>= 0, default 10).\n"
+     "    prepadding: Optional border prepadding in pixels (-1 = engine default, >= 0 = explicit).\n"
+     "    engine: Optional SuperResolution engine ('realesrgan', 'waifu2x', 'realcugan', 'realsr';\n"
+     "        default 'realesrgan', case-insensitive).\n"
+     "    noise: Optional denoise level (default -1; used by waifu2x/realcugan).\n"
+     "    fileName: Optional model filename without .param/.bin extension (default '' uses modelName).\n"
      "Returns:\n"
-     "    Registered modelIndex (even int; TTA index is modelIndex + 1), or -1 on error (check getLastError()).\n"},
+     "    Registered modelIndex (odd int >= 1; TTA index is modelIndex + 1), or -1 on error (check getLastError()).\n"},
     {NULL, NULL, 0, NULL}        /* Sentinel */
 };
 
 static int sr_vulkan_exec(PyObject *m) {
+    sr_init_builtin_models();
+    std::vector<SrModelInfo> models = sr_get_model_list();
     char modelName[256];
     char modelNameTTa[256];
-    int index = 0;
-    int len = sizeof(AllModel) / sizeof(AllModel[0]);
-    for (int j = 0; j < len; j++)
+    for (size_t j = 0; j < models.size(); j++)
     {
-        std::string name = AllModel[j];
-        sprintf(modelName, "MODEL_%s", name.c_str());
-        sprintf(modelNameTTa, "%s_TTA", modelName);
-        if (PyModule_AddIntConstant(m, modelName, index++) < 0){
+        const SrModelInfo& info = models[j];
+        if (!info.isBuiltin)
+            continue;
+        snprintf(modelName, sizeof(modelName), "MODEL_%s", info.name.c_str());
+        snprintf(modelNameTTa, sizeof(modelNameTTa), "%s_TTA", modelName);
+        if (PyModule_AddIntConstant(m, modelName, info.index) < 0) {
             return -1;
         }
-        if (PyModule_AddIntConstant(m, modelNameTTa, index++) < 0) {
+        if (PyModule_AddIntConstant(m, modelNameTTa, info.index + 1) < 0) {
             return -1;
-        };
+        }
     }
     return 0;
 }

@@ -42,15 +42,48 @@ Waifu2x::~Waifu2x()
         delete waifu2x_postproc_tta;
     }
 
-    bicubic_2x->destroy_pipeline(net.opt);
-    delete bicubic_2x;
+    if (bicubic_2x)
+    {
+        bicubic_2x->destroy_pipeline(net.opt);
+        delete bicubic_2x;
+    }
 }
 
-#if _WIN32
-int Waifu2x::load(const std::wstring& parampath, const std::wstring& modelpath)
-#else
-int Waifu2x::load(const std::string& parampath, const std::string& modelpath)
-#endif
+int Waifu2x::default_prepadding() const
+{
+    if (mode_name.find("ANIME") != std::string::npos || mode_name.find("PHOTO") != std::string::npos)
+        return 7;
+    if (noise == -1)
+        return 18;
+    if (scale == 1)
+        return 28;
+    return 18;
+}
+
+int Waifu2x::default_tilesize(int gpuid, uint32_t heap_budget) const
+{
+    if (gpuid == -1)
+        return 400;
+    if (prepadding >= 18)
+    {
+        if (heap_budget > 2600)
+            return 400;
+        if (heap_budget > 740)
+            return 200;
+        if (heap_budget > 250)
+            return 100;
+        return 32;
+    }
+    if (heap_budget > 1900)
+        return 400;
+    if (heap_budget > 550)
+        return 200;
+    if (heap_budget > 190)
+        return 100;
+    return 32;
+}
+
+int Waifu2x::load(const SrPath& parampath, const SrPath& modelpath)
 {
     net.opt.use_vulkan_compute = vkdev ? true : false;
     net.opt.use_fp16_packed = true;
@@ -69,26 +102,34 @@ int Waifu2x::load(const std::string& parampath, const std::string& modelpath)
         if (!fp)
         {
             fwprintf(stderr, L"_wfopen %ls failed\n", parampath.c_str());
+            return -1;
         }
 
-        net.load_param(fp);
-
+        int ret = net.load_param(fp);
         fclose(fp);
+        if (ret != 0)
+            return ret;
     }
     {
         FILE* fp = _wfopen(modelpath.c_str(), L"rb");
         if (!fp)
         {
             fwprintf(stderr, L"_wfopen %ls failed\n", modelpath.c_str());
+            return -1;
         }
 
-        net.load_model(fp);
-
+        int ret = net.load_model(fp);
         fclose(fp);
+        if (ret != 0)
+            return ret;
     }
 #else
-    net.load_param(parampath.c_str());
-    net.load_model(modelpath.c_str());
+    int ret = net.load_param(parampath.c_str());
+    if (ret != 0)
+        return ret;
+    ret = net.load_model(modelpath.c_str());
+    if (ret != 0)
+        return ret;
 #endif
 
     // initialize preprocess and postprocess pipeline

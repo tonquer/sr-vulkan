@@ -89,7 +89,7 @@ def main():
         print(f"已启用 GPU {args.gpu}: {gpu_infos[args.gpu]}")
 
         for idx, (model_dir, model_name, scale, prepadding) in enumerate(custom_specs, 1):
-            # 1. 注册自定义模型（返回偶数 modelIndex；TTA 模式对应 modelIndex + 1）
+            # 1. 注册自定义模型（返回奇数 modelIndex；TTA 模式对应 modelIndex + 1）
             model_index = sr.registerModel(
                 modelName=model_name,
                 modelDir=model_dir,

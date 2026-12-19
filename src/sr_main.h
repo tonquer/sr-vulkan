@@ -306,8 +306,43 @@ int sr_remove(std::set<int>&);
 void sr_set_error(const char* err);
 std::string sr_get_error();
 void signal_handler(int signum);
-int sr_register_model(const char* modelName, const char* modelDir, int scale, int prepadding = 10);
+struct SrHeightModelRule
+{
+    int maxHeight; // <= 0 means fallback (unbounded upper range)
+    int targetModelIndex;
+};
+
+struct SrModelInfo
+{
+    int index = 0;
+    std::string name;
+    std::string modelDir;
+    std::string fileName;
+    SrEngine engine = SrEngine::RealESRGAN;
+    int scale = 4;
+    int noise = -1;
+    int prepadding = -1;
+    bool isBuiltin = false;
+    std::vector<SrHeightModelRule> heightRules;
+    int colorTargetModelIndex = -1;
+    int grayTargetModelIndex = -1;
+};
+
+const char* sr_engine_to_string(SrEngine engine);
+bool sr_parse_engine(const char* engineStr, SrEngine& outEngine);
+void sr_init_builtin_models();
+int sr_register_model(
+    const char* modelName,
+    const char* modelDir,
+    int scale,
+    int prepadding = -1,
+    SrEngine engine = SrEngine::RealESRGAN,
+    int noise = -1,
+    const char* fileName = NULL,
+    bool isBuiltin = false);
+std::vector<SrModelInfo> sr_get_model_list();
 std::string sr_get_model_name(int initModel);
+int sr_resolve_model_index(int initModel, int inHeight, bool isGrayscale = false);
 int sr_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel);
 
 static std::mutex g_mutex;
@@ -360,58 +395,4 @@ public:
     }
 };
 
-static const std::string AllModel[] =
-{
-    "WAIFU2X_CUNET_UP1X_DENOISE0X",
-    "WAIFU2X_CUNET_UP1X_DENOISE1X",
-    "WAIFU2X_CUNET_UP1X_DENOISE2X",
-    "WAIFU2X_CUNET_UP1X_DENOISE3X",
-    "WAIFU2X_CUNET_UP2X",
-    "WAIFU2X_CUNET_UP2X_DENOISE0X",
-    "WAIFU2X_CUNET_UP2X_DENOISE1X",
-    "WAIFU2X_CUNET_UP2X_DENOISE2X",
-    "WAIFU2X_CUNET_UP2X_DENOISE3X",
-
-    "WAIFU2X_ANIME_UP2X",
-    "WAIFU2X_ANIME_UP2X_DENOISE0X",
-    "WAIFU2X_ANIME_UP2X_DENOISE1X",
-    "WAIFU2X_ANIME_UP2X_DENOISE2X",
-    "WAIFU2X_ANIME_UP2X_DENOISE3X",
-
-    "WAIFU2X_PHOTO_UP2X",
-    "WAIFU2X_PHOTO_UP2X_DENOISE0X",
-    "WAIFU2X_PHOTO_UP2X_DENOISE1X",
-    "WAIFU2X_PHOTO_UP2X_DENOISE2X",
-    "WAIFU2X_PHOTO_UP2X_DENOISE3X",
-
-    "REALCUGAN_PRO_UP2X",
-    "REALCUGAN_PRO_UP2X_CONSERVATIVE",
-    "REALCUGAN_PRO_UP2X_DENOISE3X",
-
-    "REALCUGAN_PRO_UP3X",
-    "REALCUGAN_PRO_UP3X_CONSERVATIVE",
-    "REALCUGAN_PRO_UP3X_DENOISE3X",
-
-    "REALCUGAN_SE_UP2X",
-    "REALCUGAN_SE_UP2X_CONSERVATIVE",
-    "REALCUGAN_SE_UP2X_DENOISE1X",
-    "REALCUGAN_SE_UP2X_DENOISE2X",
-    "REALCUGAN_SE_UP2X_DENOISE3X",
-
-    "REALCUGAN_SE_UP3X",
-    "REALCUGAN_SE_UP3X_CONSERVATIVE",
-    "REALCUGAN_SE_UP3X_DENOISE3X",
-
-    "REALCUGAN_SE_UP4X",
-    "REALCUGAN_SE_UP4X_CONSERVATIVE",
-    "REALCUGAN_SE_UP4X_DENOISE3X",
-
-    "REALSR_DF2K_UP4X",
-
-    "REALESRGAN_ANIMAVIDEOV3_UP2X",
-    "REALESRGAN_ANIMAVIDEOV3_UP3X",
-    "REALESRGAN_ANIMAVIDEOV3_UP4X",
-    "REALESRGAN_X4PLUS_UP4X",
-    "REALESRGAN_X4PLUSANIME_UP4X"
-};
 #endif // SR_MAIN_H

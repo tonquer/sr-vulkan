@@ -94,11 +94,25 @@ RealESRGAN::~RealESRGAN()
     }
 }
 
-#if _WIN32
-int RealESRGAN::load(const std::wstring& parampath, const std::wstring& modelpath)
-#else
-int RealESRGAN::load(const std::string& parampath, const std::string& modelpath)
-#endif
+int RealESRGAN::default_prepadding() const
+{
+    return 10;
+}
+
+int RealESRGAN::default_tilesize(int gpuid, uint32_t heap_budget) const
+{
+    if (gpuid == -1)
+        return 200;
+    if (heap_budget > 1900)
+        return 200;
+    if (heap_budget > 550)
+        return 100;
+    if (heap_budget > 190)
+        return 64;
+    return 32;
+}
+
+int RealESRGAN::load(const SrPath& parampath, const SrPath& modelpath)
 {
 #if _WIN32
     {

@@ -4,6 +4,7 @@
 //#endif // _WIN32
 
 #include <cmath>
+#include <cctype>
 #include <atomic>
 #include <csignal>
 #include <thread>
@@ -22,15 +23,29 @@ struct SharedModelEntry
 static std::map<int, SharedModelEntry> SharedModels;
 static std::list<int> SharedModelsLru;
 
-struct CustomModelInfo
+static std::vector<SrModelInfo> RegisteredModels;
+static bool BuiltinModelsInitialized = false;
+
+static inline int sr_model_key_to_index(int modelKey)
 {
-    std::string modelName;
-    std::string modelDir;
-    int scale = 4;
-    int prepadding = 10;
-};
-static std::map<int, CustomModelInfo> CustomModels;
-static int NextCustomModelKey = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0]));
+    return modelKey * 2 + 1;
+}
+
+static inline int sr_model_index_to_key(int modelIndex)
+{
+    if (modelIndex < 1)
+        return -1;
+    return (modelIndex - 1) / 2;
+}
+
+static inline bool sr_is_tta_model_index(int modelIndex)
+{
+    return modelIndex >= 1 && ((modelIndex - 1) % 2 == 1);
+}
+
+static void ensure_builtin_models_registered_locked();
+static bool sr_model_needs_color_detect(int initModel);
+static bool sr_is_grayscale_image(const Task& v);
 
 #if _WIN32
 static std::wstring utf8_to_wstring(const std::string& str)
@@ -188,12 +203,12 @@ static bool is_valid_model_index(int modelIndex)
 {
     if (modelIndex < 0)
         return true;
-    int modelKey = modelIndex / 2;
-    const int builtinCount = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0]));
-    if (modelKey < builtinCount)
-        return true;
+    int modelKey = sr_model_index_to_key(modelIndex);
+    if (modelKey < 0)
+        return false;
     std::lock_guard<std::mutex> lock(g_load_model);
-    return CustomModels.find(modelKey) != CustomModels.end();
+    ensure_builtin_models_registered_locked();
+    return modelKey < static_cast<int>(RegisteredModels.size());
 }
 
 void* sr_decode(void* args)
@@ -397,6 +412,19 @@ void* sr_proc(void* args)
             v.clear_all();
             break;
         }
+        bool isGrayscale = false;
+        if (sr_model_needs_color_detect(v.modelIndex))
+        {
+            isGrayscale = sr_is_grayscale_image(v);
+        }
+        int resolvedModelIndex = sr_resolve_model_index(v.modelIndex, v.inHeight, isGrayscale);
+        if (resolvedModelIndex != v.modelIndex)
+        {
+            sr_printf(stdout, "[SR_VULKAN] thread:%d, auto model %s (h:%d, gray:%d) -> %s (index:%d)\n",
+                ltp->thread_id, sr_get_model_name(v.modelIndex).c_str(), v.inHeight, isGrayscale ? 1 : 0,
+                sr_get_model_name(resolvedModelIndex).c_str(), resolvedModelIndex);
+            v.modelIndex = resolvedModelIndex;
+        }
         std::shared_ptr<const SuperResolution> waifu2x;
         int sts = sr_check_init_model(v.modelIndex, ltp, waifu2x);
         if (sts < 0 || !waifu2x)
@@ -407,7 +435,7 @@ void* sr_proc(void* args)
             continue;
         }
 
-        bool tta = (v.modelIndex % 2 == 1);
+        bool tta = sr_is_tta_model_index(v.modelIndex);
         sr_process_data(v, waifu2x.get(), tta, ltp);
     }
     delete ltp;
@@ -443,546 +471,88 @@ void* sr_to_stop(void* args)
     return 0;
 }
 
-int waifu2x_addModel(const SrChar* name, int scale2, int noise2, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+const char* sr_engine_to_string(SrEngine engine)
 {
-
-    SrChar parampath[1024];
-    SrChar modelpath[1024];
-    if (sr_get_path_size() == 0)
+    switch (engine)
     {
-#if _WIN32
-        swprintf(parampath, 1024, L"%s/../sr_vulkan_model_waifu2x/models/%s.param", DefaultModelPath, name);
-        swprintf(modelpath, 1024, L"%s/../sr_vulkan_model_waifu2x/models/%s.bin", DefaultModelPath, name);
-#else
-        snprintf(parampath, sizeof(parampath), "%s/../sr_vulkan_model_waifu2x/models/%s.param", DefaultModelPath, name);
-        snprintf(modelpath, sizeof(modelpath), "%s/../sr_vulkan_model_waifu2x/models/%s.bin", DefaultModelPath, name);
-#endif
-    } else {
-#if _WIN32
-        swprintf(parampath, 1024, L"%s/waifu2x/%s.param", GlobalModelPath, name);
-        swprintf(modelpath, 1024, L"%s/waifu2x/%s.bin", GlobalModelPath, name);
-#else
-        snprintf(parampath, sizeof(parampath), "%s/waifu2x/%s.param", GlobalModelPath, name);
-        snprintf(modelpath, sizeof(modelpath), "%s/waifu2x/%s.bin", GlobalModelPath, name);
-#endif
+    case SrEngine::Waifu2x:
+        return "waifu2x";
+    case SrEngine::RealCUGAN:
+        return "realcugan";
+    case SrEngine::RealSR:
+        return "realsr";
+    case SrEngine::RealESRGAN:
+        return "realesrgan";
     }
-
-
-    int prepadding = 18;
-    int tilesize = 0;
-    uint32_t heap_budget;
-    if (GpuId == -1) heap_budget = 4000;
-    else heap_budget = ncnn::get_gpu_device(GpuId)->get_heap_budget();
-#if WIN32
-    if (!wcsncmp(name, L"WAIFU2X_CUNET", 13))
-#else
-    if (!strncmp(name, "WAIFU2X_CUNET", 13))
-#endif
-    {
-        if (noise2 == -1)
-        {
-            prepadding = 18;
-        }
-        else if (scale2 == 1)
-        {
-            prepadding = 28;
-        }
-        else if (scale2 == 2)
-        {
-            prepadding = 18;
-        }
-        if (heap_budget > 2600)
-            tilesize = 400;
-        else if (heap_budget > 740)
-            tilesize = 200;
-        else if (heap_budget > 250)
-            tilesize = 100;
-        else
-            tilesize = 32;
-    }
-
-#if WIN32
-    else if (!wcsncmp(name, L"WAIFU2X_ANIME", 13))
-#else
-    else if (!strncmp(name, "WAIFU2X_ANIME", 13))
-#endif
-    {
-        prepadding = 7;
-        if (heap_budget > 1900)
-            tilesize = 400;
-        else if (heap_budget > 550)
-            tilesize = 200;
-        else if (heap_budget > 190)
-            tilesize = 100;
-        else
-            tilesize = 32;
-    }
-#if WIN32
-    else if (!wcsncmp(name, L"WAIFU2X_PHOTO", 13))
-#else
-    else if (!strncmp(name, "WAIFU2X_PHOTO", 13))
-#endif
-    {
-        prepadding = 7;
-        if (heap_budget > 1900)
-            tilesize = 400;
-        else if (heap_budget > 550)
-            tilesize = 200;
-        else if (heap_budget > 190)
-            tilesize = 100;
-        else
-            tilesize = 32;
-    }
-    if (GpuId == -1) tilesize = 400;
-
-#if _WIN32
-
-    struct _stat buffer;
-    if (_wstat((wchar_t *)parampath, &buffer) != 0)
-    {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
-        return SrError::NotModel;
-    }
-    if (_wstat((wchar_t *)modelpath, &buffer) != 0)
-    {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
-        return SrError::NotModel;
-    }
-#else
-
-    struct stat buffer;
-    if (stat((char *)parampath, &buffer) != 0)
-    {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
-        return SrError::NotModel;
-    }
-    if (stat((char *)modelpath, &buffer) != 0)
-    {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, ot found path %s\n", ltp->thread_id, modelpath);
-        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_waifu2x\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_waifu2x!");
-        return SrError::NotModel;
-    }
-#endif
-
-#if _WIN32
-    //_bstr_t t1 = parampath;
-    //std::wstring paramfullpath((wchar_t*)t1);
-
-    //_bstr_t t2 = modelpath;
-    //std::wstring modelfullpath((wchar_t*)t2);
-    std::wstring paramfullpath(parampath);
-    std::wstring modelfullpath(modelpath);
-
-    _bstr_t b(name);
-    const char* name2 = b;
-#else
-    std::string paramfullpath(parampath);
-    std::string modelfullpath(modelpath);
-    const char* name2 = name;
-#endif
-    evict_shared_models_for_insert();
-    Waifu2x* waifu = new Waifu2x(GpuId, tta_mode, num_threads, name2);
-    waifu->load(paramfullpath, modelfullpath);
-    waifu->noise = noise2;
-    waifu->scale = scale2;
-    //if (GpuId == -1)
-    //{
-        // cpu only
-        //tilesize = 4000;
-    //}
-
-    waifu->tilesize = tilesize;
-    waifu->prepadding = prepadding;
-    std::shared_ptr<const SuperResolution> sharedModel(waifu);
-    insert_shared_model(modelKey, sharedModel);
-    outModel = sharedModel;
-    return 1;
+    return "realesrgan";
 }
 
-int realcugan_addModel(const SrChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+bool sr_parse_engine(const char* engineStr, SrEngine& outEngine)
 {
-    SrChar parampath[1024];
-    SrChar modelpath[1024];
-    if (sr_get_path_size() == 0)
+    if (!engineStr || engineStr[0] == '\0')
     {
-#if _WIN32
-        swprintf(parampath, 1024, L"%s/../sr_vulkan_model_realcugan/models/%s.param", DefaultModelPath, name);
-        swprintf(modelpath, 1024, L"%s/../sr_vulkan_model_realcugan/models/%s.bin", DefaultModelPath, name);
-#else
-        snprintf(parampath, sizeof(parampath), "%s/../sr_vulkan_model_realcugan/models/%s.param", DefaultModelPath, name);
-        snprintf(modelpath, sizeof(modelpath), "%s/../sr_vulkan_model_realcugan/models/%s.bin", DefaultModelPath, name);
-#endif
-    } else {
-#if _WIN32
-        swprintf(parampath, 1024, L"%s/realcugan/%s.param", GlobalModelPath, name);
-        swprintf(modelpath, 1024, L"%s/realcugan/%s.bin", GlobalModelPath, name);
-#else
-        snprintf(parampath, sizeof(parampath), "%s/realcugan/%s.param", GlobalModelPath, name);
-        snprintf(modelpath, sizeof(modelpath), "%s/realcugan/%s.bin", GlobalModelPath, name);
-#endif
+        outEngine = SrEngine::RealESRGAN;
+        return true;
     }
-    int prepadding = 18;
-    int tilesize = 400;
-    uint32_t heap_budget;
-    if (GpuId == -1) heap_budget = 4000;
-    else heap_budget = ncnn::get_gpu_device(GpuId)->get_heap_budget();
-
-#if _WIN32
-
-    struct _stat buffer;
-    if (_wstat((wchar_t*)parampath, &buffer) != 0)
+    std::string lower;
+    for (const char* p = engineStr; *p; ++p)
     {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
-        return SrError::NotModel;
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
     }
-    if (_wstat((wchar_t*)modelpath, &buffer) != 0)
+    if (lower == "waifu2x")
     {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
-        return SrError::NotModel;
+        outEngine = SrEngine::Waifu2x;
+        return true;
     }
-#else
-
-    struct stat buffer;
-    if (stat((char*)parampath, &buffer) != 0)
+    if (lower == "realcugan")
     {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
-        return SrError::NotModel;
+        outEngine = SrEngine::RealCUGAN;
+        return true;
     }
-    if (stat((char*)modelpath, &buffer) != 0)
+    if (lower == "realsr")
     {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realcugan\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realcugan!");
-        return SrError::NotModel;
+        outEngine = SrEngine::RealSR;
+        return true;
     }
-#endif
-
-#if _WIN32
-    //_bstr_t t1 = parampath;
-    //std::wstring paramfullpath((wchar_t*)t1);
-
-    //_bstr_t t2 = modelpath;
-    //std::wstring modelfullpath((wchar_t*)t2);
-    std::wstring paramfullpath(parampath);
-    std::wstring modelfullpath(modelpath);
-
-    _bstr_t b(name);
-    const char* name2 = b;
-#else
-    std::string paramfullpath(parampath);
-    std::string modelfullpath(modelpath);
-    const char* name2 = name;
-#endif
-    evict_shared_models_for_insert();
-    RealCUGAN* waifu = new RealCUGAN(GpuId, tta_mode, num_threads, name2);
-    waifu->scale = scale;
-    waifu->noise = noise;
-    waifu->load(paramfullpath, modelfullpath);
-    if (scale == 2)
+    if (lower == "realesrgan")
     {
-        prepadding = 18;
-        if (heap_budget > 1300)
-            tilesize = 400;
-        else if (heap_budget > 800)
-            tilesize = 300;
-        else if (heap_budget > 400)
-            tilesize = 200;
-        else if (heap_budget > 200)
-            tilesize = 100;
-        else
-            tilesize = 32;
+        outEngine = SrEngine::RealESRGAN;
+        return true;
     }
-    if (scale == 3)
-    {
-        prepadding = 14;
-        if (heap_budget > 3300)
-            tilesize = 400;
-        else if (heap_budget > 1900)
-            tilesize = 300;
-        else if (heap_budget > 950)
-            tilesize = 200;
-        else if (heap_budget > 320)
-            tilesize = 100;
-        else
-            tilesize = 32;
-    }
-    if (scale == 4)
-    {
-        prepadding = 19;
-        if (heap_budget > 1690)
-            tilesize = 400;
-        else if (heap_budget > 980)
-            tilesize = 300;
-        else if (heap_budget > 530)
-            tilesize = 200;
-        else if (heap_budget > 240)
-            tilesize = 100;
-        else
-            tilesize = 32;
-    }
-    if (GpuId == -1) tilesize = 400;
-    //if (GpuId == -1)
-    //{
-        // cpu only
-        //tilesize = 4000;
-    //}
-
-    waifu->tilesize = tilesize;
-    waifu->prepadding = prepadding;
-    waifu->syncgap = RealcuganSyncgap;
-    std::shared_ptr<const SuperResolution> sharedModel(waifu);
-    insert_shared_model(modelKey, sharedModel);
-    outModel = sharedModel;
-    return 1;
+    return false;
 }
 
-int realsr_addModel(const SrChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+static bool sr_engine_supports_cpu(SrEngine engine)
 {
-
-    SrChar parampath[1024];
-    SrChar modelpath[1024];
-    if (sr_get_path_size() == 0)
-    {
-#if _WIN32
-        swprintf(parampath, 1024, L"%s/../sr_vulkan_model_realsr/models/%s.param", DefaultModelPath, name);
-        swprintf(modelpath, 1024, L"%s/../sr_vulkan_model_realsr/models/%s.bin", DefaultModelPath, name);
-#else
-        snprintf(parampath, sizeof(parampath), "%s/../sr_vulkan_model_realsr/models/%s.param", DefaultModelPath, name);
-        snprintf(modelpath, sizeof(modelpath), "%s/../sr_vulkan_model_realsr/models/%s.bin", DefaultModelPath, name);
-#endif
-    } else {
-#if _WIN32
-        swprintf(parampath, 1024, L"%s/realsr/%s.param", GlobalModelPath, name);
-        swprintf(modelpath, 1024, L"%s/realsr/%s.bin", GlobalModelPath, name);
-#else
-        snprintf(parampath, sizeof(parampath), "%s/realsr/%s.param", GlobalModelPath, name);
-        snprintf(modelpath, sizeof(modelpath), "%s/realsr/%s.bin", GlobalModelPath, name);
-#endif
-    }
-
-    int prepadding = 10;
-    int tilesize = 200;
-    uint32_t heap_budget;
-    if (GpuId == -1) heap_budget = 4000;
-    else heap_budget = ncnn::get_gpu_device(GpuId)->get_heap_budget();
-
-#if _WIN32
-
-    struct _stat buffer;
-    if (_wstat((wchar_t*)parampath, &buffer) != 0)
-    {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
-        return SrError::NotModel;
-    }
-    if (_wstat((wchar_t*)modelpath, &buffer) != 0)
-    {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
-        return SrError::NotModel;
-    }
-#else
-
-    struct stat buffer;
-    if (stat((char*)parampath, &buffer) != 0)
-    {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
-        return SrError::NotModel;
-    }
-    if (stat((char*)modelpath, &buffer) != 0)
-    {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realsr\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realsr!");
-        return SrError::NotModel;
-    }
-#endif
-
-#if _WIN32
-    //_bstr_t t1 = parampath;
-    //std::wstring paramfullpath((wchar_t*)t1);
-
-    //_bstr_t t2 = modelpath;
-    //std::wstring modelfullpath((wchar_t*)t2);
-    std::wstring paramfullpath(parampath);
-    std::wstring modelfullpath(modelpath);
-
-    _bstr_t b(name);
-    const char* name2 = b;
-#else
-    std::string paramfullpath(parampath);
-    std::string modelfullpath(modelpath);
-    const char* name2 = name;
-#endif
-    evict_shared_models_for_insert();
-    RealSR* waifu = new RealSR(GpuId, tta_mode, num_threads, name2);
-    waifu->load(paramfullpath, modelfullpath);
-    waifu->scale = scale;
-    waifu->noise = noise;
-    {
-        if (heap_budget > 1900)
-            tilesize = 200;
-        else if (heap_budget > 550)
-            tilesize = 100;
-        else if (heap_budget > 190)
-            tilesize = 64;
-        else
-            tilesize = 32;
-    }
-    if (GpuId == -1) tilesize = 200;
-    //if (GpuId == -1)
-    //{
-        // cpu only
-        //tilesize = 4000;
-    //}
-
-    waifu->tilesize = tilesize;
-    waifu->prepadding = prepadding;
-    std::shared_ptr<const SuperResolution> sharedModel(waifu);
-    insert_shared_model(modelKey, sharedModel);
-    outModel = sharedModel;
-    return 1;
+    return engine != SrEngine::RealESRGAN;
 }
 
-int realesrgan_addModel(const SrChar* name, int scale, int noise, int tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+static std::unique_ptr<SuperResolution> sr_create_engine(
+    SrEngine engine, int gpuId, bool tta_mode, int num_threads, const char* name)
 {
-
-    SrChar parampath[1024];
-    SrChar modelpath[1024];
-    if (sr_get_path_size() == 0)
+    switch (engine)
     {
-#if _WIN32
-        swprintf(parampath, 1024, L"%s/../sr_vulkan_model_realesrgan/models/%s.param", DefaultModelPath, name);
-        swprintf(modelpath, 1024, L"%s/../sr_vulkan_model_realesrgan/models/%s.bin", DefaultModelPath, name);
-#else
-        snprintf(parampath, sizeof(parampath), "%s/../sr_vulkan_model_realesrgan/models/%s.param", DefaultModelPath, name);
-        snprintf(modelpath, sizeof(modelpath), "%s/../sr_vulkan_model_realesrgan/models/%s.bin", DefaultModelPath, name);
-#endif
-    } else {
-#if _WIN32
-        swprintf(parampath, 1024, L"%s/realesrgan/%s.param", GlobalModelPath, name);
-        swprintf(modelpath, 1024, L"%s/realesrgan/%s.bin", GlobalModelPath, name);
-#else
-        snprintf(parampath, sizeof(parampath), "%s/realesrgan/%s.param", GlobalModelPath, name);
-        snprintf(modelpath, sizeof(modelpath), "%s/realesrgan/%s.bin", GlobalModelPath, name);
-#endif
-    }
-
-    int prepadding = 10;
-    int tilesize = 200;
-    uint32_t heap_budget;
-    if (GpuId == -1) heap_budget = 4000;
-    else heap_budget = ncnn::get_gpu_device(GpuId)->get_heap_budget();
-
-#if _WIN32
-
-    struct _stat buffer;
-    if (_wstat((wchar_t*)parampath, &buffer) != 0)
+    case SrEngine::Waifu2x:
+        return std::unique_ptr<SuperResolution>(new Waifu2x(gpuId, tta_mode, num_threads, name));
+    case SrEngine::RealCUGAN:
     {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
-        return SrError::NotModel;
+        RealCUGAN* model = new RealCUGAN(gpuId, tta_mode, num_threads, name);
+        model->syncgap = RealcuganSyncgap;
+        return std::unique_ptr<SuperResolution>(model);
     }
-    if (_wstat((wchar_t*)modelpath, &buffer) != 0)
-    {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        sr_printf(stderr, L"[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
-        return SrError::NotModel;
+    case SrEngine::RealSR:
+        return std::unique_ptr<SuperResolution>(new RealSR(gpuId, tta_mode, num_threads, name));
+    case SrEngine::RealESRGAN:
+        return std::unique_ptr<SuperResolution>(new RealESRGAN(gpuId, tta_mode, num_threads, name));
     }
-#else
-
-    struct stat buffer;
-    if (stat((char*)parampath, &buffer) != 0)
-    {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, parampath);
-        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
-        return SrError::NotModel;
-    }
-    if (stat((char*)modelpath, &buffer) != 0)
-    {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelpath);
-        sr_printf(stderr, "[SR_VULKAN] please use pip install sr_vulkan_model_realesrgan\n");
-        sr_set_error("invalid model index, please use pip install sr_vulkan_model_realesrgan!");
-        return SrError::NotModel;
-    }
-#endif
-
-#if _WIN32
-    //_bstr_t t1 = parampath;
-    //std::wstring paramfullpath((wchar_t*)t1);
-
-    //_bstr_t t2 = modelpath;
-    //std::wstring modelfullpath((wchar_t*)t2);
-    std::wstring paramfullpath(parampath);
-    std::wstring modelfullpath(modelpath);
-
-    _bstr_t b(name);
-    const char* name2 = b;
-#else
-    std::string paramfullpath(parampath);
-    std::string modelfullpath(modelpath);
-    const char* name2 = name;
-#endif
-    evict_shared_models_for_insert();
-    RealESRGAN* waifu = new RealESRGAN(GpuId, tta_mode, num_threads, name2);
-    if (waifu->load(paramfullpath, modelfullpath) != 0)
-    {
-        delete waifu;
-        sr_set_error("failed to load realesrgan model");
-        return SrError::NotModel;
-    }
-    waifu->scale = scale;
-    waifu->noise = noise;
-    {
-        if (heap_budget > 1900)
-            tilesize = 200;
-        else if (heap_budget > 550)
-            tilesize = 100;
-        else if (heap_budget > 190)
-            tilesize = 64;
-        else
-            tilesize = 32;
-    }
-    if (GpuId == -1) tilesize = 200;
-    //if (GpuId == -1)
-    //{
-        // cpu only
-        //tilesize = 4000;
-    //}
-
-    waifu->tilesize = tilesize;
-    waifu->prepadding = prepadding;
-    std::shared_ptr<const SuperResolution> sharedModel(waifu);
-    insert_shared_model(modelKey, sharedModel);
-    outModel = sharedModel;
-    return 1;
+    return nullptr;
 }
 
-static int realesrgan_addCustomModel(const CustomModelInfo& info, bool tta_mode, int num_threads, int modelKey, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
+static void sr_resolve_model_paths(const SrModelInfo& info, SrPath& paramPath, SrPath& binPath)
 {
 #if _WIN32
     std::wstring wdir = utf8_to_wstring(info.modelDir);
-    std::wstring wname = utf8_to_wstring(info.modelName);
+    std::wstring wfile = utf8_to_wstring(info.fileName);
     std::wstring baseDir = (sr_get_path_size() > 0) ? std::wstring(GlobalModelPath) : std::wstring(DefaultModelPath);
     std::wstring fullDir;
     bool isAbs = (!wdir.empty() && ((wdir.size() >= 2 && wdir[1] == L':') || wdir[0] == L'/' || wdir[0] == L'\\'));
@@ -990,7 +560,7 @@ static int realesrgan_addCustomModel(const CustomModelInfo& info, bool tta_mode,
     {
         fullDir = baseDir;
     }
-    else if (isAbs)
+    else if (isAbs || baseDir.empty())
     {
         fullDir = wdir;
     }
@@ -998,22 +568,8 @@ static int realesrgan_addCustomModel(const CustomModelInfo& info, bool tta_mode,
     {
         fullDir = baseDir + L"/" + wdir;
     }
-    std::wstring paramfullpath = fullDir + L"/" + wname + L".param";
-    std::wstring modelfullpath = fullDir + L"/" + wname + L".bin";
-
-    struct _stat buffer;
-    if (_wstat(paramfullpath.c_str(), &buffer) != 0)
-    {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %ls\n", ltp->thread_id, paramfullpath.c_str());
-        sr_set_error("custom model param file not found");
-        return SrError::NotModel;
-    }
-    if (_wstat(modelfullpath.c_str(), &buffer) != 0)
-    {
-        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %ls\n", ltp->thread_id, modelfullpath.c_str());
-        sr_set_error("custom model bin file not found");
-        return SrError::NotModel;
-    }
+    paramPath = fullDir.empty() ? (wfile + L".param") : (fullDir + L"/" + wfile + L".param");
+    binPath = fullDir.empty() ? (wfile + L".bin") : (fullDir + L"/" + wfile + L".bin");
 #else
     std::string baseDir = (sr_get_path_size() > 0) ? std::string(GlobalModelPath) : std::string(DefaultModelPath);
     std::string fullDir;
@@ -1022,7 +578,7 @@ static int realesrgan_addCustomModel(const CustomModelInfo& info, bool tta_mode,
     {
         fullDir = baseDir;
     }
-    else if (isAbs)
+    else if (isAbs || baseDir.empty())
     {
         fullDir = info.modelDir;
     }
@@ -1030,58 +586,450 @@ static int realesrgan_addCustomModel(const CustomModelInfo& info, bool tta_mode,
     {
         fullDir = baseDir + "/" + info.modelDir;
     }
-    std::string paramfullpath = fullDir + "/" + info.modelName + ".param";
-    std::string modelfullpath = fullDir + "/" + info.modelName + ".bin";
-
-    struct stat buffer;
-    if (stat(paramfullpath.c_str(), &buffer) != 0)
-    {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, paramfullpath.c_str());
-        sr_set_error("custom model param file not found");
-        return SrError::NotModel;
-    }
-    if (stat(modelfullpath.c_str(), &buffer) != 0)
-    {
-        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, modelfullpath.c_str());
-        sr_set_error("custom model bin file not found");
-        return SrError::NotModel;
-    }
+    paramPath = fullDir.empty() ? (info.fileName + ".param") : (fullDir + "/" + info.fileName + ".param");
+    binPath = fullDir.empty() ? (info.fileName + ".bin") : (fullDir + "/" + info.fileName + ".bin");
 #endif
-
-    int tilesize = 200;
-    uint32_t heap_budget;
-    if (GpuId == -1) heap_budget = 4000;
-    else heap_budget = ncnn::get_gpu_device(GpuId)->get_heap_budget();
-
-    evict_shared_models_for_insert();
-    RealESRGAN* model = new RealESRGAN(GpuId, tta_mode, num_threads, info.modelName.c_str());
-    if (model->load(paramfullpath, modelfullpath) != 0)
-    {
-        delete model;
-        sr_set_error("failed to load custom model");
-        return SrError::NotModel;
-    }
-    model->scale = info.scale;
-    model->noise = -1;
-    if (heap_budget > 1900)
-        tilesize = 200;
-    else if (heap_budget > 550)
-        tilesize = 100;
-    else if (heap_budget > 190)
-        tilesize = 64;
-    else
-        tilesize = 32;
-    if (GpuId == -1) tilesize = 200;
-
-    model->tilesize = tilesize;
-    model->prepadding = info.prepadding;
-    std::shared_ptr<const SuperResolution> sharedModel(model);
-    insert_shared_model(modelKey, sharedModel);
-    outModel = sharedModel;
-    return 1;
 }
 
-int sr_register_model(const char* modelName, const char* modelDir, int scale, int prepadding)
+static int sr_register_model_locked(
+    const char* modelName,
+    const char* modelDir,
+    int scale,
+    int prepadding,
+    SrEngine engine,
+    int noise,
+    const char* fileName,
+    bool isBuiltin)
+{
+    std::string nameStr(modelName);
+    std::string dirStr = modelDir ? std::string(modelDir) : std::string();
+    std::string fileStr = (fileName && fileName[0] != '\0') ? std::string(fileName) : nameStr;
+
+    for (size_t i = 0; i < RegisteredModels.size(); ++i)
+    {
+        SrModelInfo& existing = RegisteredModels[i];
+        if (existing.name == nameStr && existing.modelDir == dirStr)
+        {
+            bool changed = (existing.fileName != fileStr
+                || existing.engine != engine
+                || existing.scale != scale
+                || existing.noise != noise
+                || existing.prepadding != prepadding);
+            if (changed)
+            {
+                existing.fileName = fileStr;
+                existing.engine = engine;
+                existing.scale = scale;
+                existing.noise = noise;
+                existing.prepadding = prepadding;
+                auto cached = SharedModels.find(static_cast<int>(i));
+                if (cached != SharedModels.end())
+                {
+                    SharedModelsLru.erase(cached->second.lruIt);
+                    SharedModels.erase(cached);
+                }
+            }
+            return existing.index;
+        }
+    }
+
+    int modelKey = static_cast<int>(RegisteredModels.size());
+    SrModelInfo info;
+    info.index = sr_model_key_to_index(modelKey);
+    info.name = nameStr;
+    info.modelDir = dirStr;
+    info.fileName = fileStr;
+    info.engine = engine;
+    info.scale = scale;
+    info.noise = noise;
+    info.prepadding = prepadding;
+    info.isBuiltin = isBuiltin;
+    RegisteredModels.push_back(info);
+    return info.index;
+}
+
+static int sr_find_model_index_by_name_locked(const char* name)
+{
+    if (!name)
+        return -1;
+    for (size_t i = 0; i < RegisteredModels.size(); ++i)
+    {
+        if (RegisteredModels[i].name == name)
+            return RegisteredModels[i].index;
+    }
+    return -1;
+}
+
+static int sr_register_auto_model_locked(
+    const char* modelName,
+    const char* modelDir,
+    int scale,
+    int prepadding,
+    SrEngine engine,
+    const std::vector<SrHeightModelRule>& rules,
+    bool isBuiltin)
+{
+    int modelKey = static_cast<int>(RegisteredModels.size());
+    SrModelInfo info;
+    info.index = sr_model_key_to_index(modelKey);
+    info.name = modelName;
+    info.modelDir = modelDir ? std::string(modelDir) : std::string();
+    info.fileName.clear();
+    info.engine = engine;
+    info.scale = scale;
+    info.noise = -1;
+    info.prepadding = prepadding;
+    info.isBuiltin = isBuiltin;
+    info.heightRules = rules;
+    RegisteredModels.push_back(info);
+    return info.index;
+}
+
+static int sr_register_color_auto_model_locked(
+    const char* modelName,
+    const char* modelDir,
+    int scale,
+    int prepadding,
+    SrEngine engine,
+    int colorTargetModelIndex,
+    int grayTargetModelIndex,
+    bool isBuiltin)
+{
+    int modelKey = static_cast<int>(RegisteredModels.size());
+    SrModelInfo info;
+    info.index = sr_model_key_to_index(modelKey);
+    info.name = modelName;
+    info.modelDir = modelDir ? std::string(modelDir) : std::string();
+    info.fileName.clear();
+    info.engine = engine;
+    info.scale = scale;
+    info.noise = -1;
+    info.prepadding = prepadding;
+    info.isBuiltin = isBuiltin;
+    info.colorTargetModelIndex = colorTargetModelIndex;
+    info.grayTargetModelIndex = grayTargetModelIndex;
+    RegisteredModels.push_back(info);
+    return info.index;
+}
+
+static bool sr_model_needs_color_detect(int initModel)
+{
+    int modelKey = sr_model_index_to_key(initModel);
+    if (modelKey < 0)
+        return false;
+    std::lock_guard<std::mutex> lock(g_load_model);
+    ensure_builtin_models_registered_locked();
+    if (modelKey >= static_cast<int>(RegisteredModels.size()))
+        return false;
+    const SrModelInfo& info = RegisteredModels[modelKey];
+    return info.colorTargetModelIndex > 0 || info.grayTargetModelIndex > 0;
+}
+
+static bool sr_is_grayscale_image(const Task& v)
+{
+    if (v.inImage.empty() || !v.inImage.front())
+        return false;
+    const ncnn::Mat& img = *v.inImage.front();
+    const int w = img.w;
+    const int h = img.h;
+    const int c = img.elempack;
+    if (w <= 0 || h <= 0 || (c != 3 && c != 4) || !img.data)
+        return false;
+
+    const unsigned char* data = static_cast<const unsigned char*>(img.data);
+    const size_t totalPixels = static_cast<size_t>(w) * static_cast<size_t>(h);
+    const size_t step = (totalPixels > 65536) ? (totalPixels / 65536) : 1;
+
+    size_t validPixels = 0;
+    size_t coloredPixels = 0;
+    size_t vividPixels = 0;
+
+    for (size_t idx = 0; idx < totalPixels; idx += step)
+    {
+        const unsigned char* px = data + idx * static_cast<size_t>(c);
+        if (c == 4 && px[3] < 16)
+            continue;
+        ++validPixels;
+        int r = px[0];
+        int g = px[1];
+        int b = px[2];
+        int maxv = std::max(r, std::max(g, b));
+        int minv = std::min(r, std::min(g, b));
+        int diff = maxv - minv;
+        if (diff > 24)
+        {
+            ++coloredPixels;
+            if (diff > 48)
+                ++vividPixels;
+        }
+    }
+
+    if (validPixels == 0)
+        return true;
+
+    // Color if >= 1.0% visible pixels have chroma diff > 24 or >= 0.2% have chroma diff > 48
+    if (coloredPixels * 100 >= validPixels)
+        return false;
+    if (vividPixels * 500 >= validPixels)
+        return false;
+    return true;
+}
+
+static int sr_resolve_model_index_locked(int initModel, int inHeight, bool isGrayscale)
+{
+    if (initModel < 1)
+        return initModel;
+
+    bool tta = sr_is_tta_model_index(initModel);
+    int curIndex = initModel;
+
+    for (int depth = 0; depth < 4; ++depth)
+    {
+        int modelKey = sr_model_index_to_key(curIndex);
+        if (modelKey < 0 || modelKey >= static_cast<int>(RegisteredModels.size()))
+            return curIndex;
+
+        const SrModelInfo& info = RegisteredModels[modelKey];
+        int nextTarget = -1;
+
+        if (info.colorTargetModelIndex > 0 || info.grayTargetModelIndex > 0)
+        {
+            nextTarget = isGrayscale ? info.grayTargetModelIndex : info.colorTargetModelIndex;
+            if (nextTarget <= 0)
+                nextTarget = isGrayscale ? info.colorTargetModelIndex : info.grayTargetModelIndex;
+        }
+        else if (!info.heightRules.empty())
+        {
+            for (size_t i = 0; i < info.heightRules.size(); ++i)
+            {
+                const SrHeightModelRule& rule = info.heightRules[i];
+                if (rule.maxHeight <= 0 || inHeight <= rule.maxHeight)
+                {
+                    nextTarget = rule.targetModelIndex;
+                    break;
+                }
+            }
+            if (nextTarget <= 0)
+                nextTarget = info.heightRules.back().targetModelIndex;
+        }
+        else
+        {
+            return curIndex;
+        }
+
+        if (nextTarget <= 0)
+            return curIndex;
+        curIndex = nextTarget + (tta ? 1 : 0);
+    }
+    return curIndex;
+}
+
+static void ensure_builtin_models_registered_locked()
+{
+    if (BuiltinModelsInitialized)
+        return;
+    BuiltinModelsInitialized = true;
+
+    struct BuiltinModelEntry
+    {
+        const char* name;
+        const char* modelDir;
+        SrEngine engine;
+        int scale;
+        int noise;
+        int prepadding;
+        const char* fileName; // NULL or "" means same as name
+    };
+
+    static const BuiltinModelEntry BuiltinModels[] = {
+        // Waifu2x CUnet
+        {"WAIFU2X_CUNET_UP1X_DENOISE0X", "waifu2x/models-cunet", SrEngine::Waifu2x, 1, 0, 28, "noise0_model"},
+        {"WAIFU2X_CUNET_UP1X_DENOISE1X", "waifu2x/models-cunet", SrEngine::Waifu2x, 1, 1, 28, "noise1_model"},
+        {"WAIFU2X_CUNET_UP1X_DENOISE2X", "waifu2x/models-cunet", SrEngine::Waifu2x, 1, 2, 28, "noise2_model"},
+        {"WAIFU2X_CUNET_UP1X_DENOISE3X", "waifu2x/models-cunet", SrEngine::Waifu2x, 1, 3, 28, "noise3_model"},
+        {"WAIFU2X_CUNET_UP2X", "waifu2x/models-cunet", SrEngine::Waifu2x, 2, -1, 18, "scale2.0x_model"},
+        {"WAIFU2X_CUNET_UP2X_DENOISE0X", "waifu2x/models-cunet", SrEngine::Waifu2x, 2, 0, 18, "noise0_scale2.0x_model"},
+        {"WAIFU2X_CUNET_UP2X_DENOISE1X", "waifu2x/models-cunet", SrEngine::Waifu2x, 2, 1, 18, "noise1_scale2.0x_model"},
+        {"WAIFU2X_CUNET_UP2X_DENOISE2X", "waifu2x/models-cunet", SrEngine::Waifu2x, 2, 2, 18, "noise2_scale2.0x_model"},
+        {"WAIFU2X_CUNET_UP2X_DENOISE3X", "waifu2x/models-cunet", SrEngine::Waifu2x, 2, 3, 18, "noise3_scale2.0x_model"},
+
+        // Waifu2x UpConv-7 Anime
+        {"WAIFU2X_ANIME_UP2X", "waifu2x/models-upconv_7_anime_style_art_rgb", SrEngine::Waifu2x, 2, -1, 7, "scale2.0x_model"},
+        {"WAIFU2X_ANIME_UP2X_DENOISE0X", "waifu2x/models-upconv_7_anime_style_art_rgb", SrEngine::Waifu2x, 2, 0, 7, "noise0_scale2.0x_model"},
+        {"WAIFU2X_ANIME_UP2X_DENOISE1X", "waifu2x/models-upconv_7_anime_style_art_rgb", SrEngine::Waifu2x, 2, 1, 7, "noise1_scale2.0x_model"},
+        {"WAIFU2X_ANIME_UP2X_DENOISE2X", "waifu2x/models-upconv_7_anime_style_art_rgb", SrEngine::Waifu2x, 2, 2, 7, "noise2_scale2.0x_model"},
+        {"WAIFU2X_ANIME_UP2X_DENOISE3X", "waifu2x/models-upconv_7_anime_style_art_rgb", SrEngine::Waifu2x, 2, 3, 7, "noise3_scale2.0x_model"},
+
+        // Waifu2x UpConv-7 Photo
+        {"WAIFU2X_PHOTO_UP2X", "waifu2x/models-upconv_7_photo", SrEngine::Waifu2x, 2, -1, 7, "scale2.0x_model"},
+        {"WAIFU2X_PHOTO_UP2X_DENOISE0X", "waifu2x/models-upconv_7_photo", SrEngine::Waifu2x, 2, 0, 7, "noise0_scale2.0x_model"},
+        {"WAIFU2X_PHOTO_UP2X_DENOISE1X", "waifu2x/models-upconv_7_photo", SrEngine::Waifu2x, 2, 1, 7, "noise1_scale2.0x_model"},
+        {"WAIFU2X_PHOTO_UP2X_DENOISE2X", "waifu2x/models-upconv_7_photo", SrEngine::Waifu2x, 2, 2, 7, "noise2_scale2.0x_model"},
+        {"WAIFU2X_PHOTO_UP2X_DENOISE3X", "waifu2x/models-upconv_7_photo", SrEngine::Waifu2x, 2, 3, 7, "noise3_scale2.0x_model"},
+
+        // Real-CUGAN Pro
+        {"REALCUGAN_PRO_UP2X", "realcugan/models-pro", SrEngine::RealCUGAN, 2, -1, 18, "up2x-no-denoise"},
+        {"REALCUGAN_PRO_UP2X_CONSERVATIVE", "realcugan/models-pro", SrEngine::RealCUGAN, 2, -1, 18, "up2x-conservative"},
+        {"REALCUGAN_PRO_UP2X_DENOISE3X", "realcugan/models-pro", SrEngine::RealCUGAN, 2, 3, 18, "up2x-denoise3x"},
+        {"REALCUGAN_PRO_UP3X", "realcugan/models-pro", SrEngine::RealCUGAN, 3, -1, 14, "up3x-no-denoise"},
+        {"REALCUGAN_PRO_UP3X_CONSERVATIVE", "realcugan/models-pro", SrEngine::RealCUGAN, 3, -1, 14, "up3x-conservative"},
+        {"REALCUGAN_PRO_UP3X_DENOISE3X", "realcugan/models-pro", SrEngine::RealCUGAN, 3, 3, 14, "up3x-denoise3x"},
+
+        // Real-CUGAN SE
+        {"REALCUGAN_SE_UP2X", "realcugan/models-se", SrEngine::RealCUGAN, 2, -1, 18, "up2x-no-denoise"},
+        {"REALCUGAN_SE_UP2X_CONSERVATIVE", "realcugan/models-se", SrEngine::RealCUGAN, 2, -1, 18, "up2x-conservative"},
+        {"REALCUGAN_SE_UP2X_DENOISE1X", "realcugan/models-se", SrEngine::RealCUGAN, 2, 1, 18, "up2x-denoise1x"},
+        {"REALCUGAN_SE_UP2X_DENOISE2X", "realcugan/models-se", SrEngine::RealCUGAN, 2, 2, 18, "up2x-denoise2x"},
+        {"REALCUGAN_SE_UP2X_DENOISE3X", "realcugan/models-se", SrEngine::RealCUGAN, 2, 3, 18, "up2x-denoise3x"},
+        {"REALCUGAN_SE_UP3X", "realcugan/models-se", SrEngine::RealCUGAN, 3, -1, 14, "up3x-no-denoise"},
+        {"REALCUGAN_SE_UP3X_CONSERVATIVE", "realcugan/models-se", SrEngine::RealCUGAN, 3, -1, 14, "up3x-conservative"},
+        {"REALCUGAN_SE_UP3X_DENOISE3X", "realcugan/models-se", SrEngine::RealCUGAN, 3, 3, 14, "up3x-denoise3x"},
+        {"REALCUGAN_SE_UP4X", "realcugan/models-se", SrEngine::RealCUGAN, 4, -1, 19, "up4x-no-denoise"},
+        {"REALCUGAN_SE_UP4X_CONSERVATIVE", "realcugan/models-se", SrEngine::RealCUGAN, 4, -1, 19, "up4x-conservative"},
+        {"REALCUGAN_SE_UP4X_DENOISE3X", "realcugan/models-se", SrEngine::RealCUGAN, 4, 3, 19, "up4x-denoise3x"},
+
+        // Real-CUGAN NOSE
+        {"REALCUGAN_NOSE_UP2X_DENOISE", "realcugan/models-nose", SrEngine::RealCUGAN, 2, 0, 18, "up2x-no-denoise"},
+
+        // RealSR
+        {"REALSR_DF2K_UP4X", "realsr/models-DF2K", SrEngine::RealSR, 4, -1, 10, "x4"},
+
+        // Real-ESRGAN
+        {"REALESRGAN_ANIMAVIDEOV3_UP2X", "realesrgan", SrEngine::RealESRGAN, 2, -1, 10, "realesr-animevideov3-x2"},
+        {"REALESRGAN_ANIMAVIDEOV3_UP3X", "realesrgan", SrEngine::RealESRGAN, 3, -1, 10, "realesr-animevideov3-x3"},
+        {"REALESRGAN_ANIMAVIDEOV3_UP4X", "realesrgan", SrEngine::RealESRGAN, 4, -1, 10, "realesr-animevideov3-x4"},
+        {"REALESRGAN_X4PLUS_UP4X", "realesrgan", SrEngine::RealESRGAN, 4, -1, 10, "realesrgan-x4plus"},
+        {"REALESRGAN_X4PLUSANIME_UP4X", "realesrgan", SrEngine::RealESRGAN, 4, -1, 10, "realesrgan-x4plus-anime"},
+        
+        // apisr
+        {"APISR_RRDB_UP2X", "apisr", SrEngine::RealESRGAN, 2, -1, 10, "2x_APISR_RRDB_GAN_generator"},
+        {"APISR_RRDB_UP4X", "apisr", SrEngine::RealESRGAN, 4, -1, 10, "4x_APISR_RRDB_GAN_generator"},
+        
+        // ClearReality
+        {"CLEAR_REALITY_V1_SOFT_UP4X", "ClearReality", SrEngine::RealESRGAN, 4, -1, 10, "4x-ClearRealityV1_Soft-fp16"},
+        {"CLEAR_REALITY_V1_UP4X", "ClearReality", SrEngine::RealESRGAN, 4, -1, 10, "4x-ClearRealityV1-fp16"},
+
+        // Ani4K
+        {"ANI4KV2_G6I2_COMPACT_UP2X", "ani4k", SrEngine::RealESRGAN, 2, -1, 10, "2x_Ani4Kv2_G6i2_Compact_107500"},
+        {"ANI4KV2_G6I2_ULTRACOMPACT_UP2X", "ani4k", SrEngine::RealESRGAN, 2, -1, 10, "2x_Ani4Kv2_G6i2_UltraCompact_105K"},
+
+        // Nomos
+        {"NOMOS8K_SPAN_OTF_WEAK_UP4X", "nomos", SrEngine::RealESRGAN, 4, -1, 10, "4xNomos8k_span_otf_weak_fp16"},
+        {"NOMOS8K_SPAN_OTF_MEDIUM_UP4X", "nomos", SrEngine::RealESRGAN, 4, -1, 10, "4xNomos8k_span_otf_medium_fp16"},
+        {"NOMOS8K_SPAN_OTF_STRONG_UP4X", "nomos", SrEngine::RealESRGAN, 4, -1, 10, "4xNomos8k_span_otf_strong_fp16"},
+        {"NOMOS8K_SC_UP4X", "nomos", SrEngine::RealESRGAN, 4, -1, 10, "4xNomos8kSC_fp16"},
+        {"NOMOS_WEBPHOTO_ESRGAN_UP4X", "nomos", SrEngine::RealESRGAN, 4, -1, 10, "4xNomosWebPhoto_esrgan_fp16"},
+
+        // JaNai (AnimeJaNai / IllustrationJaNai / MangaJaNai)
+        {"ANIMEJANAI_HD_V3_COMPACT_UP2X", "janai/Anime", SrEngine::RealESRGAN, 2, -1, 10, "2x_AnimeJaNai_HD_V3_Compact"},
+        {"ANIMEJANAI_HD_V3_ULTRACOMPACT_UP2X", "janai/Anime", SrEngine::RealESRGAN, 2, -1, 10, "2x_AnimeJaNai_HD_V3_UltraCompact"},
+        {"ANIMEJANAI_HD_V3_SUPERULTRACOMPACT_UP2X", "janai/Anime", SrEngine::RealESRGAN, 2, -1, 10, "2x_AnimeJaNai_HD_V3_SuperUltraCompact"},
+        {"ANIMEJANAI_HD_V3SHARP1_COMPACT_UP2X", "janai/Anime", SrEngine::RealESRGAN, 2, -1, 10, "2x_AnimeJaNai_HD_V3Sharp1_Compact"},
+        {"ANIMEJANAI_HD_V3SHARP1_ULTRACOMPACT_UP2X", "janai/Anime", SrEngine::RealESRGAN, 2, -1, 10, "2x_AnimeJaNai_HD_V3Sharp1_UltraCompact"},
+        {"ANIMEJANAI_HD_V3SHARP1_SUPERULTRACOMPACT_UP2X", "janai/Anime", SrEngine::RealESRGAN, 2, -1, 10, "2x_AnimeJaNai_HD_V3Sharp1_SuperUltraCompact"},
+        {"ANIMEJANAI_SD_V1BETA34_COMPACT_UP2X", "janai/Anime", SrEngine::RealESRGAN, 2, -1, 10, "2x_AnimeJaNai_SD_V1beta34_Compact"},
+        {"ILLUSTRATIONJANAI_V1_ESRGAN_UP2X", "janai/Illustration", SrEngine::RealESRGAN, 2, -1, 10, "2x_IllustrationJaNai_V1_ESRGAN_120k"},
+        {"ILLUSTRATIONJANAI_V1_ESRGAN_UP4X", "janai/Illustration", SrEngine::RealESRGAN, 4, -1, 10, "4x_IllustrationJaNai_V1_ESRGAN_135k"},
+        {"ILLUSTRATIONJANAI_V3DENOISE_SPAN_S_UP2X", "janai/Illustration", SrEngine::RealESRGAN, 2, -1, 10, "2x_IllustrationJaNai_V3denoise_SPAN_S_30k_fp16"},
+        {"ILLUSTRATIONJANAI_V3DETAIL_SPAN_S_UP2X", "janai/Illustration", SrEngine::RealESRGAN, 2, -1, 10, "2x_IllustrationJaNai_V3detail_SPAN_S_40k_fp16"},
+        {"MANGAJANAI_1200P_V1_ESRGAN_UP2X", "janai/Manga", SrEngine::RealESRGAN, 2, -1, 10, "2x_MangaJaNai_1200p_V1_ESRGAN_70k"},
+        {"MANGAJANAI_1300P_V1_ESRGAN_UP2X", "janai/Manga", SrEngine::RealESRGAN, 2, -1, 10, "2x_MangaJaNai_1300p_V1_ESRGAN_75k"},
+        {"MANGAJANAI_1400P_V1_ESRGAN_UP2X", "janai/Manga", SrEngine::RealESRGAN, 2, -1, 10, "2x_MangaJaNai_1400p_V1_ESRGAN_70k"},
+        {"MANGAJANAI_1500P_V1_ESRGAN_UP2X", "janai/Manga", SrEngine::RealESRGAN, 2, -1, 10, "2x_MangaJaNai_1500p_V1_ESRGAN_90k"},
+        {"MANGAJANAI_1600P_V1_ESRGAN_UP2X", "janai/Manga", SrEngine::RealESRGAN, 2, -1, 10, "2x_MangaJaNai_1600p_V1_ESRGAN_90k"},
+        {"MANGAJANAI_1920P_V1_ESRGAN_UP2X", "janai/Manga", SrEngine::RealESRGAN, 2, -1, 10, "2x_MangaJaNai_1920p_V1_ESRGAN_70k"},
+        {"MANGAJANAI_2048P_V1_ESRGAN_UP2X", "janai/Manga", SrEngine::RealESRGAN, 2, -1, 10, "2x_MangaJaNai_2048p_V1_ESRGAN_95k"},
+        {"MANGAJANAI_1200P_V1_ESRGAN_UP4X", "janai/Manga", SrEngine::RealESRGAN, 4, -1, 10, "4x_MangaJaNai_1200p_V1_ESRGAN_70k"},
+        {"MANGAJANAI_1300P_V1_ESRGAN_UP4X", "janai/Manga", SrEngine::RealESRGAN, 4, -1, 10, "4x_MangaJaNai_1300p_V1_ESRGAN_75k"},
+        {"MANGAJANAI_1400P_V1_ESRGAN_UP4X", "janai/Manga", SrEngine::RealESRGAN, 4, -1, 10, "4x_MangaJaNai_1400p_V1_ESRGAN_105k"},
+        {"MANGAJANAI_1500P_V1_ESRGAN_UP4X", "janai/Manga", SrEngine::RealESRGAN, 4, -1, 10, "4x_MangaJaNai_1500p_V1_ESRGAN_105k"},
+        {"MANGAJANAI_1600P_V1_ESRGAN_UP4X", "janai/Manga", SrEngine::RealESRGAN, 4, -1, 10, "4x_MangaJaNai_1600p_V1_ESRGAN_70k"},
+        {"MANGAJANAI_1920P_V1_ESRGAN_UP4X", "janai/Manga", SrEngine::RealESRGAN, 4, -1, 10, "4x_MangaJaNai_1920p_V1_ESRGAN_105k"},
+        {"MANGAJANAI_2048P_V1_ESRGAN_UP4X", "janai/Manga", SrEngine::RealESRGAN, 4, -1, 10, "4x_MangaJaNai_2048p_V1_ESRGAN_70k"},
+
+        // Other (Anime / Manga / Photo)
+        {"MODERN_SPANIMATION_V2_UP2X", "other/Anime", SrEngine::RealESRGAN, 2, -1, 10, "2x_ModernSpanimationV2-fp16"},
+        {"ANIMESHARP_UP4X", "other/Anime", SrEngine::RealESRGAN, 4, -1, 10, "4x-AnimeSharp-fp16"},
+        {"MANGA109_ATTEMPT_UP4X", "other/Manga", SrEngine::RealESRGAN, 4, -1, 10, "4x-Manga109Attempt-fp16"},
+        {"ULTRASHARP_UP4X", "other/Photo", SrEngine::RealESRGAN, 4, -1, 10, "4x-UltraSharp-fp16"},
+        {"REMACRI_UP4X", "other/Photo", SrEngine::RealESRGAN, 4, -1, 10, "4x_foolhardy_Remacri-fp16"},
+
+        // NMKD
+        {"NMKD_SIAX_UP4X", "NMKD", SrEngine::RealESRGAN, 4, -1, 10, "4x_NMKD-Siax_200k-fp16"},
+        {"NMKD_SUPERSCALE_SP_UP4X", "NMKD", SrEngine::RealESRGAN, 4, -1, 10, "4x_NMKD-Superscale-SP_178000_G-fp16"},
+
+    };
+
+    const size_t count = sizeof(BuiltinModels) / sizeof(BuiltinModels[0]);
+    RegisteredModels.reserve(count + 4);
+    for (size_t i = 0; i < count; ++i)
+    {
+        const BuiltinModelEntry& m = BuiltinModels[i];
+        sr_register_model_locked(m.name, m.modelDir, m.scale, m.prepadding, m.engine, m.noise, m.fileName, true);
+    }
+
+    // MangaJaNai auto height-routed models (midpoint buckets across 1200p..2048p)
+    {
+        std::vector<SrHeightModelRule> rules2x = {
+            {1250, sr_find_model_index_by_name_locked("MANGAJANAI_1200P_V1_ESRGAN_UP2X")},
+            {1350, sr_find_model_index_by_name_locked("MANGAJANAI_1300P_V1_ESRGAN_UP2X")},
+            {1450, sr_find_model_index_by_name_locked("MANGAJANAI_1400P_V1_ESRGAN_UP2X")},
+            {1550, sr_find_model_index_by_name_locked("MANGAJANAI_1500P_V1_ESRGAN_UP2X")},
+            {1760, sr_find_model_index_by_name_locked("MANGAJANAI_1600P_V1_ESRGAN_UP2X")},
+            {1984, sr_find_model_index_by_name_locked("MANGAJANAI_1920P_V1_ESRGAN_UP2X")},
+            {0,    sr_find_model_index_by_name_locked("MANGAJANAI_2048P_V1_ESRGAN_UP2X")},
+        };
+        int mangaAuto2x = sr_register_auto_model_locked("MANGAJANAI_AUTO_UP2X", "janai", 2, 10, SrEngine::RealESRGAN, rules2x, true);
+
+        std::vector<SrHeightModelRule> rules4x = {
+            {1250, sr_find_model_index_by_name_locked("MANGAJANAI_1200P_V1_ESRGAN_UP4X")},
+            {1350, sr_find_model_index_by_name_locked("MANGAJANAI_1300P_V1_ESRGAN_UP4X")},
+            {1450, sr_find_model_index_by_name_locked("MANGAJANAI_1400P_V1_ESRGAN_UP4X")},
+            {1550, sr_find_model_index_by_name_locked("MANGAJANAI_1500P_V1_ESRGAN_UP4X")},
+            {1760, sr_find_model_index_by_name_locked("MANGAJANAI_1600P_V1_ESRGAN_UP4X")},
+            {1984, sr_find_model_index_by_name_locked("MANGAJANAI_1920P_V1_ESRGAN_UP4X")},
+            {0,    sr_find_model_index_by_name_locked("MANGAJANAI_2048P_V1_ESRGAN_UP4X")},
+        };
+        int mangaAuto4x = sr_register_auto_model_locked("MANGAJANAI_AUTO_UP4X", "janai", 4, 10, SrEngine::RealESRGAN, rules4x, true);
+
+        // JaNai auto color/grayscale routers: color -> IllustrationJaNai V1 ESRGAN, grayscale -> MangaJaNai Auto
+        sr_register_color_auto_model_locked(
+            "JANAI_AUTO_ESRGAN_UP2X",
+            "janai",
+            2,
+            10,
+            SrEngine::RealESRGAN,
+            sr_find_model_index_by_name_locked("ILLUSTRATIONJANAI_V1_ESRGAN_UP2X"),
+            mangaAuto2x,
+            true);
+
+        sr_register_color_auto_model_locked(
+            "JANAI_AUTO_ESRGAN_UP4X",
+            "janai",
+            4,
+            10,
+            SrEngine::RealESRGAN,
+            sr_find_model_index_by_name_locked("ILLUSTRATIONJANAI_V1_ESRGAN_UP4X"),
+            mangaAuto4x,
+            true);
+    }
+}
+
+void sr_init_builtin_models()
+{
+    std::lock_guard<std::mutex> lock(g_load_model);
+    ensure_builtin_models_registered_locked();
+}
+
+int sr_register_model(
+    const char* modelName,
+    const char* modelDir,
+    int scale,
+    int prepadding,
+    SrEngine engine,
+    int noise,
+    const char* fileName,
+    bool isBuiltin)
 {
     if (!modelName || modelName[0] == '\0')
     {
@@ -1093,62 +1041,49 @@ int sr_register_model(const char* modelName, const char* modelDir, int scale, in
         sr_set_error("invalid scale, must be 1, 2, 3, or 4");
         return -1;
     }
-    if (prepadding < 0)
+    if (prepadding < -1)
     {
         sr_set_error("invalid prepadding");
         return -1;
     }
 
-    std::string nameStr(modelName);
-    std::string dirStr = modelDir ? std::string(modelDir) : std::string();
-
     std::lock_guard<std::mutex> lock(g_load_model);
-    for (auto& kv : CustomModels)
-    {
-        if (kv.second.modelName == nameStr && kv.second.modelDir == dirStr)
-        {
-            if (kv.second.scale != scale || kv.second.prepadding != prepadding)
-            {
-                kv.second.scale = scale;
-                kv.second.prepadding = prepadding;
-                auto cached = SharedModels.find(kv.first);
-                if (cached != SharedModels.end())
-                {
-                    SharedModelsLru.erase(cached->second.lruIt);
-                    SharedModels.erase(cached);
-                }
-            }
-            return kv.first * 2;
-        }
-    }
+    ensure_builtin_models_registered_locked();
+    return sr_register_model_locked(modelName, modelDir, scale, prepadding, engine, noise, fileName, isBuiltin);
+}
 
-    int modelKey = NextCustomModelKey++;
-    CustomModelInfo info;
-    info.modelName = nameStr;
-    info.modelDir = dirStr;
-    info.scale = scale;
-    info.prepadding = prepadding;
-    CustomModels[modelKey] = info;
-    return modelKey * 2;
+std::vector<SrModelInfo> sr_get_model_list()
+{
+    std::lock_guard<std::mutex> lock(g_load_model);
+    ensure_builtin_models_registered_locked();
+    return RegisteredModels;
 }
 
 std::string sr_get_model_name(int initModel)
 {
-    if (initModel < 0)
+    int modelKey = sr_model_index_to_key(initModel);
+    if (modelKey < 0)
         return std::string();
-    int modelKey = initModel / 2;
-    const int builtinCount = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0]));
-    if (modelKey < builtinCount)
-    {
-        return AllModel[modelKey];
-    }
     std::lock_guard<std::mutex> lock(g_load_model);
-    auto it = CustomModels.find(modelKey);
-    if (it != CustomModels.end())
+    ensure_builtin_models_registered_locked();
+    if (modelKey < static_cast<int>(RegisteredModels.size()))
     {
-        return it->second.modelName;
+        if (sr_is_tta_model_index(initModel))
+        {
+            return RegisteredModels[modelKey].name + "_TTA";
+        }
+        return RegisteredModels[modelKey].name;
     }
     return std::string();
+}
+
+int sr_resolve_model_index(int initModel, int inHeight, bool isGrayscale)
+{
+    if (initModel < 1)
+        return initModel;
+    std::lock_guard<std::mutex> lock(g_load_model);
+    ensure_builtin_models_registered_locked();
+    return sr_resolve_model_index_locked(initModel, inHeight, isGrayscale);
 }
 
 int sr_init()
@@ -1261,7 +1196,8 @@ int sr_init_set(int gpuId2, int cpuNum)
         if (TotalJobsProc <= 0) { TotalJobsProc = 1; }
         NumThreads = 1;
     }
-    int modelLen = sizeof(AllModel) / sizeof(AllModel[0]);
+    sr_init_builtin_models();
+    int modelLen = static_cast<int>(sr_get_model_list().size());
     sr_printf(stdout, "[SR_VULKAN] init thread num, decode:%d, proc:%d, encode:%d, model num:%d\n", TotalJobsDecode, TotalJobsProc, TotalJobsEncode, modelLen);
 
     IsExitFlag = false;
@@ -1298,23 +1234,25 @@ int sr_init_set(int gpuId2, int cpuNum)
 int sr_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<const SuperResolution>& outModel)
 {
     std::lock_guard<std::mutex> lock(g_load_model);
-    if (initModel < 0)
+    ensure_builtin_models_registered_locked();
+
+    if (initModel < 1)
     {
         sr_set_error("invalid model index");
         return SrError::NotModel;
     }
 
-    const int builtinCount = static_cast<int>(sizeof(AllModel) / sizeof(AllModel[0]));
-    int modelIndex = initModel / 2;
-    bool tta = (initModel % 2 == 1);
+    initModel = sr_resolve_model_index_locked(initModel, 0, false);
+    int modelKey = sr_model_index_to_key(initModel);
+    bool tta = sr_is_tta_model_index(initModel);
 
-    if (modelIndex >= builtinCount && CustomModels.find(modelIndex) == CustomModels.end())
+    if (modelKey < 0 || modelKey >= static_cast<int>(RegisteredModels.size()))
     {
         sr_set_error("invalid model index");
         return SrError::NotModel;
     }
 
-    auto it = SharedModels.find(modelIndex);
+    auto it = SharedModels.find(modelKey);
     if (it != SharedModels.end() && it->second.model)
     {
         SharedModelsLru.splice(SharedModelsLru.begin(), SharedModelsLru, it->second.lruIt);
@@ -1322,123 +1260,81 @@ int sr_check_init_model(int initModel, LoadThreadParams* ltp, std::shared_ptr<co
         return 1;
     }
 
-    if (modelIndex >= builtinCount)
+    const SrModelInfo& info = RegisteredModels[modelKey];
+    sr_printf(stdout, "[SR_VULKAN] thread:%d, load model %s (file:%s, dir:%s, engine:%s, scale:%d, noise:%d), index:%d\n",
+        ltp->thread_id, info.name.c_str(), info.fileName.c_str(), info.modelDir.c_str(),
+        sr_engine_to_string(info.engine), info.scale, info.noise, modelKey);
+
+    if (GpuId == -1 && !sr_engine_supports_cpu(info.engine))
     {
-        const CustomModelInfo& info = CustomModels[modelIndex];
-        sr_printf(stdout, "[SR_VULKAN] thread:%d, load custom model %s, dir:%s, scale:%d, index:%d\n",
-            ltp->thread_id, info.modelName.c_str(), info.modelDir.c_str(), info.scale, modelIndex);
-        if (GpuId == -1)
-        {
 #if _WIN32
-            sr_printf(stderr, L"[SR_VULKAN] RealESRGAN not support cpu model \n");
+        sr_printf(stderr, L"[SR_VULKAN] RealESRGAN not support cpu model \n");
 #else
-            sr_printf(stderr, "[SR_VULKAN] RealESRGAN not support cpu model \n");
+        sr_printf(stderr, "[SR_VULKAN] RealESRGAN not support cpu model \n");
 #endif
-            sr_set_error("RealESRGAN not support cpu model");
-            return SrError::NotSupport;
-        }
-        return realesrgan_addCustomModel(info, tta, NumThreads, modelIndex, ltp, outModel);
+        sr_set_error("RealESRGAN not support cpu model");
+        return SrError::NotSupport;
     }
 
-    int scale = 1;
-    int noise = -1;
-    const std::string& oldName = AllModel[modelIndex];
+    SrPath paramPath;
+    SrPath binPath;
+    sr_resolve_model_paths(info, paramPath, binPath);
+
 #if _WIN32
-    std::wstring name(oldName.begin(), oldName.end());
-    if (name.find(L"UP2X") != std::wstring::npos)
+    struct _stat buffer;
+    if (_wstat(paramPath.c_str(), &buffer) != 0)
     {
-        scale = 2;
-    } else if(name.find(L"UP3X") != std::wstring::npos)
-    {
-        scale = 3;
-    } else if (name.find(L"UP4X") != std::wstring::npos)
-    {
-        scale = 4;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %ls\n", ltp->thread_id, paramPath.c_str());
+        sr_set_error("model param file not found");
+        return SrError::NotModel;
     }
-
-    if (name.find(L"DENOISE0X") != std::wstring::npos)
+    if (_wstat(binPath.c_str(), &buffer) != 0)
     {
-        noise = 0;
-    }
-    else if (name.find(L"DENOISE1X") != std::wstring::npos)
-    {
-        noise = 1;
-    }
-    else if (name.find(L"DENOISE2X") != std::wstring::npos)
-    {
-        noise = 2;
-    }
-    else if (name.find(L"DENOISE3X") != std::wstring::npos)
-    {
-        noise = 3;
+        sr_printf(stderr, L"[SR_VULKAN] thread:%d, not found path %ls\n", ltp->thread_id, binPath.c_str());
+        sr_set_error("model bin file not found");
+        return SrError::NotModel;
     }
 #else
-    const std::string& name = oldName;
-
-    if (name.find("UP2X") != std::string::npos)
+    struct stat buffer;
+    if (stat(paramPath.c_str(), &buffer) != 0)
     {
-        scale = 2;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, paramPath.c_str());
+        sr_set_error("model param file not found");
+        return SrError::NotModel;
     }
-    else if (name.find("UP3X") != std::string::npos)
+    if (stat(binPath.c_str(), &buffer) != 0)
     {
-        scale = 3;
-    }
-    else if (name.find("UP4X") != std::string::npos)
-    {
-        scale = 4;
-    }
-
-    if (name.find("DENOISE0X") != std::string::npos)
-    {
-        noise = 0;
-    }
-    else if (name.find("DENOISE1X") != std::string::npos)
-    {
-        noise = 1;
-    }
-    else if (name.find("DENOISE2X") != std::string::npos)
-    {
-        noise = 2;
-    }
-    else if (name.find("DENOISE3X") != std::string::npos)
-    {
-        noise = 3;
+        sr_printf(stderr, "[SR_VULKAN] thread:%d, not found path %s\n", ltp->thread_id, binPath.c_str());
+        sr_set_error("model bin file not found");
+        return SrError::NotModel;
     }
 #endif
 
-    if (oldName.find("REALESRGAN") != std::string::npos)
+    uint32_t heap_budget = (GpuId == -1) ? 4000 : ncnn::get_gpu_device(GpuId)->get_heap_budget();
+    evict_shared_models_for_insert();
+
+    std::unique_ptr<SuperResolution> model = sr_create_engine(info.engine, GpuId, tta, NumThreads, info.name.c_str());
+    if (!model)
     {
-        sr_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
-        if (GpuId == -1)
-        {
-#if _WIN32
-            sr_printf(stderr, L"[SR_VULKAN] RealESRGAN not support cpu model \n");
-#else
-            sr_printf(stderr, "[SR_VULKAN] RealESRGAN not support cpu model \n");
-#endif
-            sr_set_error("RealESRGAN not support cpu model");
-            return SrError::NotSupport;
-        }
-        return realesrgan_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
-    }
-    else if (oldName.find("REALSR") != std::string::npos)
-    {
-        sr_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
-        return realsr_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
-    }
-    else if (oldName.find("REALCUGAN") != std::string::npos)
-    {
-        sr_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
-        return realcugan_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
-    }
-    else if (oldName.find("WAIFU2X") != std::string::npos)
-    {
-        sr_printf(stdout, "[SR_VULKAN] thread:%d, load model %s, index:%d\n", ltp->thread_id, oldName.c_str(), modelIndex);
-        return waifu2x_addModel(name.c_str(), scale, noise, tta, NumThreads, modelIndex, ltp, outModel);
+        sr_set_error("unsupported model engine");
+        return SrError::NotModel;
     }
 
-    sr_set_error("invalid model index");
-    return SrError::NotModel;
+    model->scale = info.scale;
+    model->noise = info.noise;
+    model->prepadding = (info.prepadding >= 0) ? info.prepadding : model->default_prepadding();
+    model->tilesize = model->default_tilesize(GpuId, heap_budget);
+
+    if (model->load(paramPath, binPath) != 0)
+    {
+        sr_set_error("failed to load model");
+        return SrError::NotModel;
+    }
+
+    std::shared_ptr<const SuperResolution> sharedModel(model.release());
+    insert_shared_model(modelKey, sharedModel);
+    outModel = sharedModel;
+    return 1;
 }
 
 
